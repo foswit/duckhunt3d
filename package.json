@@ -1,0 +1,18 @@
+{
+  "name": "duck-shoot-3d",
+  "version": "1.0.0",
+  "description": "A shader-powered 3D duck-shooting game with an open world, in a single ~800 KB HTML file. No assets, no frameworks.",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.js",
+    "serve": "npm run build && npx --yes http-server dist -p 8080 -c-1",
+    "test": "npm run build && node tests/run.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
