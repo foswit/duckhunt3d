@@ -50,6 +50,7 @@ Progress (coins, upgrades, rank, journal, best run) is saved in `localStorage`.
 | `F` | Save a photo of the current frame |
 | `T` | Skip to the next time of day |
 | `Q` | Cycle graphics quality (also shows the live FPS) |
+| `Esc` | Pause menu: resume, sound, quality, controls, restart, workshop, exit to menu (works in both modes; `Esc` also closes the workshop, the info dialog and the auto-play demo) |
 | `M` / `P` | Sound / pause |
 
 Touch devices get a virtual stick, a fire button and on-screen ability buttons.

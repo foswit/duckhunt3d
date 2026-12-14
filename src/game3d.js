@@ -455,12 +455,55 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     else if (G.mode === 'roundend' && !G.pass && G.t > 1.2) { el.over.classList.remove('show'); G.mode = 'title'; G.t = 0; el.title.classList.add('show'); el.hud.classList.remove('on'); $('t-hi').textContent = 'HI ' + pad6(G.hi); if (typeof Music !== 'undefined') Music.play('title'); }
   }
   window.addEventListener('pointermove', setMouse);
-  window.addEventListener('pointerdown', (e) => { if (G.mode === 'walk') { if (!(e.target.closest && e.target.closest('#wfire,#wjump,#wexit,#wcallb,#wsniffb,#wshopb,#shop,#mute,#qchip,#info,#infomodal'))) { e.preventDefault(); walkPointer(e); } return; } if (e.target.closest && e.target.closest('#mute,#qchip,#info,#infomodal,#demobtn,#walkbtn,#wexit,#wfire,#wjump,#shop')) return; e.preventDefault(); setMouse(e); action(); });
+  window.addEventListener('pointerdown', (e) => { if (G.mode === 'walk') { if (!(e.target.closest && e.target.closest('#wfire,#wjump,#wexit,#wcallb,#wsniffb,#wshopb,#shop,#mute,#qchip,#info,#infomodal,#pbtn,#pause'))) { e.preventDefault(); walkPointer(e); } return; } if (e.target.closest && e.target.closest('#mute,#qchip,#info,#infomodal,#pbtn,#pause,#demobtn,#walkbtn,#wexit,#wfire,#wjump,#shop')) return; e.preventDefault(); setMouse(e); action(); });
   window.addEventListener('contextmenu', e => e.preventDefault());
   function toggleMute() { Sfx.init(); const m = !Sfx.isMuted(); Sfx.setMuted(m); if (typeof Music !== 'undefined') Music.setMuted(m); $('mute').classList.toggle('off', m); }
   $('mute').addEventListener('click', (e) => { e.stopPropagation(); toggleMute(); e.currentTarget.blur(); });
-  function setPause(p) { G.paused = p; el.pause.classList.toggle('show', p); if (p) { Sfx.stopAll(); if (typeof Music !== 'undefined') Music.pause(); } else if (typeof Music !== 'undefined') Music.resume(); }
+  const pmenu = $('pause'), pbtn = $('pbtn');
+  function refreshPM() {
+    pmenu.querySelector('[data-pm="sound"]').textContent = 'SOUND: ' + (Sfx.isMuted() ? 'OFF' : 'ON') + '  (M)';
+    pmenu.querySelector('[data-pm="quality"]').textContent = 'QUALITY: ' + qchip.textContent.replace(/ \u00b7 \d+ FPS/, '') + '  (Q)';
+  }
+  function setPause(p, keepFree) {
+    if (G.paused === p) return;
+    G.paused = p; el.pause.classList.toggle('show', p);
+    if (p) {
+      Sfx.stopAll(); if (typeof Music !== 'undefined') Music.pause();
+      refreshPM(); $('pctl').classList.remove('show');
+      if (W.on) { W.keys = {}; W.zoomHeld = false; W.zoomMouse = false; try { document.exitPointerLock(); } catch (e) { } wel.lock.classList.remove('show'); }
+      const rb = pmenu.querySelector('[data-pm="resume"]'); if (rb) rb.focus({ preventScroll: true });
+    } else {
+      if (typeof Music !== 'undefined') Music.resume();
+      if (document.activeElement && pmenu.contains(document.activeElement)) document.activeElement.blur();
+      if (W.on && !keepFree) { W.keys = {}; lockPointer(); }
+    }
+  }
+  function toMenu() { setPause(false, true); if (W.on) exitWalk(); else exitDemo(); }
+  pmenu.addEventListener('click', (e) => {
+    e.stopPropagation(); const b = e.target.closest('button[data-pm]'); if (!b) return; const a = b.dataset.pm;
+    if (a === 'resume') setPause(false);
+    else if (a === 'sound') { toggleMute(); refreshPM(); }
+    else if (a === 'quality') { cycleQuality(); refreshPM(); }
+    else if (a === 'controls') $('pctl').classList.toggle('show');
+    else if (a === 'shop') { setPause(false, true); setShop(true); }
+    else if (a === 'restart') { if (W.on) { setPause(false); resetRun(); } else { setPause(false, true); exitDemo(); startGame(); } }
+    else if (a === 'menu') toMenu();
+  });
+  pbtn.addEventListener('click', (e) => { e.stopPropagation(); if (G.mode !== 'title') setPause(!G.paused); pbtn.blur(); });
+  let lockLostAt = -1e9;
+  function onEscape() {
+    const im = $('infomodal'); if (im.classList.contains('show')) { im.classList.remove('show'); return; }
+    if (G.demo) { exitDemo(); return; }
+    if (G.mode === 'title') return;
+    if (W.on && W.shop) { setShop(false); return; }
+    if (W.on && W.end) return;
+    if (G.paused) { setPause(false); return; }
+    if (W.on && W.locked) return;                       // the browser releases the lock itself; pointerlockchange opens the menu
+    if (performance.now() - lockLostAt < 350) return;   // same Escape press, already handled
+    setPause(true);
+  }
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { onEscape(); return; }
     const k = e.key.toLowerCase();
     if (k === 'm') toggleMute(); else if (k === 'q') cycleQuality(); else if (k === 't') { G.themeForce = (G.themeForce + 1) % 6; } else if (k === 'd' && G.mode === 'title') startDemo(); else if (k === 'w' && G.mode === 'title') enterWalk(); else if (k === 'p' && G.mode !== 'title') setPause(!G.paused);
     else if ((k === ' ' || k === 'enter') && G.mode === 'title') { e.preventDefault(); action(); }
@@ -683,21 +726,22 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   function titleStats() { if (!wel.tstat) return; const l = lvlOf(save.xp); wel.tstat.textContent = (save.best || save.coins || save.xp) ? rankName(l) + ' LV ' + l + '   BEST RUN ' + pad6(save.bestRun || 0) + '   \u25ce ' + save.coins + '   DUCKS ' + (save.bagged || 0) : ''; }
   titleStats();
   // ---- input ----
-  function lockPointer() { if (IS_TOUCH || W.noLock) return; try { const p = renderer.domElement.requestPointerLock(); if (p && p.catch) p.catch(() => { W.noLock = true; wel.lock.classList.remove('show'); }); } catch (e) { W.noLock = true; } }
+  function lockFailed() { W.lockFails = (W.lockFails || 0) + 1; if (W.lockFails >= 2) { W.noLock = true; wel.lock.classList.remove('show'); } else if (W.on && !G.paused && !W.shop) wel.lock.classList.add('show'); }
+  function lockPointer() { if (IS_TOUCH || W.noLock) return; try { const p = renderer.domElement.requestPointerLock(); if (p && p.catch) p.catch(lockFailed); } catch (e) { lockFailed(); } }
   document.addEventListener('pointerlockchange', () => {
-    W.locked = document.pointerLockElement === renderer.domElement; if (!W.locked) { W.zoomHeld = false; W.zoomMouse = false; }
-    if (W.on) wel.lock.classList.toggle('show', !W.locked && !W.noLock && !IS_TOUCH && !W.shop);
+    const was = W.locked; W.locked = document.pointerLockElement === renderer.domElement; if (!W.locked) { W.zoomHeld = false; W.zoomMouse = false; } else W.lockFails = 0;
+    if (W.on) wel.lock.classList.toggle('show', !W.locked && !W.noLock && !IS_TOUCH && !W.shop && !G.paused && !W.end);
+    if (was && !W.locked && W.on && !W.shop && !W.end && !G.paused && !IS_TOUCH) { lockLostAt = performance.now(); setPause(true); }
   });
-  document.addEventListener('pointerlockerror', () => { W.noLock = true; wel.lock.classList.remove('show'); });
+  document.addEventListener('pointerlockerror', lockFailed);
   document.addEventListener('mousemove', (e) => {
     if (!W.on || !W.locked || W.shop) return; const s = 0.0022 * (1 - W.zoom * 0.7);
     W.yaw -= e.movementX * s; W.pitch = clamp(W.pitch - e.movementY * s, -1.45, 1.45);
   });
   window.addEventListener('keydown', (e) => {
-    if (!W.on) return; if (W.end) return; W.keys[e.code] = true;
+    if (!W.on) return; if (W.end || G.paused) return; W.keys[e.code] = true;
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     if (e.code === 'KeyB') setShop(!W.shop);
-    else if (e.code === 'Escape') { if (W.shop) setShop(false); else if (!W.locked) exitWalk(); }
     else if (W.shop) return;
     else if (e.code === 'KeyR') wReload(); else if (e.code === 'KeyZ') W.zoomHeld = true;
     else if (e.code === 'KeyC') useCall(); else if (e.code === 'KeyE') useSniff();
@@ -940,12 +984,12 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     W.contracts = []; for (let i = 0; i < 3; i++) W.contracts.push(newContract()); renderContracts(); resetRun(); rankHud(); W.lyaw = W.yaw; W.lpit = W.pitch; W.tutAcc = 0; tutSet(save.tut ? 99 : 0); wel.way.style.display = 'none';
     wInitDucks(); wd.x = W.x + 3; wd.z = W.z + 3; wd.yaw = 0; wd.carry = null; dog.setPose('walk'); dog.group.scale.setScalar(0.62);
     wAmmoHud(); wScoreHud(); abHud(); wel.prompt.classList.add('show');
-    wel.prompt.innerHTML = IS_TOUCH ? 'Left stick: walk &middot; Drag right side: look &middot; FIRE: shoot' : '<b>WASD</b> walk &middot; <b>Shift</b> sprint &middot; <b>Click</b> shoot &middot; <b>Z / right-click</b> zoom &middot; <b>R</b> reload &middot; <b>C</b> duck call &middot; <b>E</b> sniff &middot; <b>B</b> workshop &middot; <b>F</b> photo &middot; <b>T</b> time of day';
+    wel.prompt.innerHTML = IS_TOUCH ? 'Left stick: walk &middot; Drag right side: look &middot; FIRE: shoot' : '<b>WASD</b> walk &middot; <b>Shift</b> sprint &middot; <b>Click</b> shoot &middot; <b>Z / right-click</b> zoom &middot; <b>R</b> reload &middot; <b>C</b> duck call &middot; <b>E</b> sniff &middot; <b>B</b> workshop &middot; <b>F</b> photo &middot; <b>T</b> time of day &middot; <b>Esc</b> menu';
     if (!IS_TOUCH) { wel.lock.classList.add('show'); lockPointer(); }
     if (typeof Music !== 'undefined') Music.play('game', { theme: 1 });
   }
   function exitWalk() {
-    W.on = false; document.body.classList.remove('walk'); try { document.exitPointerLock(); } catch (e) { }
+    W.on = false; if (G.paused) setPause(false, true); document.body.classList.remove('walk'); try { document.exitPointerLock(); } catch (e) { }
     Land.leave(); if (props) props.grp.visible = false; World.rate = 1; World.setDetail(TIERS[tier]); rain.position.set(0, 0, 0); motes.position.set(0, 0, 0);
     for (const d of W.ducks.slice()) wRemove(d); W.boss = null; W.gold = null; W.fetch = null; wd.carry = null; wel.shop.classList.remove('show'); W.shop = false;
     dog.release(); dog.setPose('hidden'); dog.group.scale.setScalar(1); dog.group.rotation.set(0, 0, 0);
@@ -954,6 +998,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     resizeCore(); $('t-hi').textContent = 'HI ' + pad6(G.hi); if (typeof Music !== 'undefined') Music.play('title');
   }
   function walkPointer(e) {
+    if (G.paused) return;
     if (e.button === 2) { W.zoomHeld = true; W.zoomMouse = true; return; }
     if (e.pointerType === 'touch') return;
     if (W.shop) return;
@@ -978,13 +1023,13 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   });
   window.addEventListener('pointerdown', (e) => {
     if (!W.on || e.pointerType !== 'touch') return;
-    if (e.target.closest && e.target.closest('#wfire,#wjump,#wexit,#wcallb,#wsniffb,#wshopb,#shop,#mute,#qchip,#info,#infomodal')) return;
+    if (e.target.closest && e.target.closest('#wfire,#wjump,#wexit,#wcallb,#wsniffb,#wshopb,#shop,#mute,#qchip,#info,#infomodal,#pbtn,#pause')) return;
     if (e.clientX < innerWidth * 0.45 && W.stick.id < 0) { W.stick.id = e.pointerId; W.stick.ox = e.clientX; W.stick.oy = e.clientY; wel.stick.style.left = (e.clientX - 55) + 'px'; wel.stick.style.top = (e.clientY - 55) + 'px'; wel.stick.classList.add('on'); }
     else if (W.look.id < 0) { W.look.id = e.pointerId; W.look.lx = e.clientX; W.look.ly = e.clientY; }
   });
   const tapBtn = (id, fn) => $(id).addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); if (W.on) fn(); });
   tapBtn('wfire', wShoot); tapBtn('wjump', () => { W.keys.Space = true; setTimeout(() => W.keys.Space = false, 120); }); tapBtn('wcallb', useCall); tapBtn('wsniffb', useSniff); tapBtn('wshopb', () => setShop(!W.shop));
-  $('wexit').addEventListener('click', (e) => { e.stopPropagation(); exitWalk(); });
+  $('wexit').addEventListener('click', (e) => { e.stopPropagation(); setPause(true); });
   $('walkbtn').addEventListener('click', (e) => { e.stopPropagation(); enterWalk(); });
   function takePhoto() {
     let url; try { url = renderer.domElement.toDataURL('image/png'); } catch (e) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); return; }
@@ -1101,11 +1146,13 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
 
   // ---------- main loop ----------
   let last = performance.now();
+  let pbtnState = null;
   function frame(now) {
     const raw = (now - last) / 1000, dt = Math.min(0.05, raw); last = now;
     tune(raw);
     update(dt);
     if (G.mode !== 'title') hideTitleDucks();
+    { const sp = (G.mode === 'title' || G.mode === 'walk') ? 'none' : ''; if (sp !== pbtnState) { pbtnState = sp; pbtn.style.display = sp; } }
     Post.render(dt, G.clock);
     if (W.cap) { W.cap = false; takePhoto(); }
     requestAnimationFrame(frame);
