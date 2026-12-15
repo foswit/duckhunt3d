@@ -78,10 +78,10 @@ const Land = (function () {
     } }
   const detailTex = new T.DataTexture(detail, DT, DT, T.RGBAFormat); detailTex.wrapS = detailTex.wrapT = T.RepeatWrapping; detailTex.minFilter = T.LinearMipmapLinearFilter; detailTex.magFilter = T.LinearFilter; detailTex.generateMipmaps = true; detailTex.needsUpdate = true;
   const inCabin = (x, z, m) => Math.abs(x - CAB.x) < CAB.w / 2 + m && Math.abs(z - CAB.z) < CAB.d / 2 + m;
+  const onPorch = (x, z) => x >= CAB.x + CAB.w / 2 - 0.1 && x <= CAB.x + CAB.w / 2 + 1.85 && Math.abs(z - CAB.z) <= CAB.d * 0.35 + 0.08;
   function pierLocal(x, z) { const rx = x - PIER.x, rz = z - PIER.z, a = rx * PIER.dx + rz * PIER.dz, b = -rx * PIER.dz + rz * PIER.dx; return { a, b }; }
   function onPier(x, z) { const q = pierLocal(x, z); return q.a > -1.2 && q.a < PIER.len && Math.abs(q.b) < PIER.w / 2; }
-  function surfaceAt(x, z) { const h = heightAt(x, z); return onPier(x, z) ? Math.max(h, PIER.y) : h; }
-  function blocked(x, z) { return inCabin(x, z, 0.55); }
+  function surfaceAt(x, z) { const h = heightAt(x, z); if (onPier(x, z)) return Math.max(h, PIER.y); if (onPorch(x, z)) return Math.max(h, CAB.y + 0.19); return h; }
 
   // seeded rng
   let sd = 12345; const rnd = () => { sd = (Math.imul(sd, 1664525) + 1013904223) >>> 0; return sd / 4294967296; };
@@ -98,19 +98,47 @@ const Land = (function () {
   for (let k = 0; k < 9000 && treeOffs.length / 4 < MAXT; k++) {
     const x = (rnd() - 0.5) * 270, z = (rnd() - 0.5) * 270, h = heightAt(x, z);
     if (h < 1.4 || h > 24 || slopeAt(x, z) > 0.55) continue;
-    if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 15 || corr(x, z) < 16 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
+    if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 15 || Math.hypot(x - PIER.x, z - PIER.z) < 9 || corr(x, z) < 16 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
     if (fb(x * 0.022 + 50, z * 0.022 + 50, 3) < 0.5 && rnd() > 0.06) continue;
     treeOffs.push(x, h - 0.15, z, 1.5 + rnd() * 2.3); treeRands.push(rnd(), rnd());
   }
   for (let k = 0; k < 4000 && bushOffs.length / 4 < 320; k++) {
     const x = (rnd() - 0.5) * 270, z = (rnd() - 0.5) * 270, h = heightAt(x, z);
-    if (h < 1.0 || h > 22 || slopeAt(x, z) > 0.6 || Math.hypot(x - SPAWN.x, z - SPAWN.z) < 9 || corr(x, z) < 8 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
+    if (h < 1.0 || h > 22 || slopeAt(x, z) > 0.6 || Math.hypot(x - SPAWN.x, z - SPAWN.z) < 9 || Math.hypot(x - PIER.x, z - PIER.z) < 7 || corr(x, z) < 8 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
     bushOffs.push(x, h - 0.1, z, 0.34 + rnd() * 0.34); bushRands.push(rnd(), rnd());
   }
   for (let k = 0; k < 3000 && heroOffs.length / 4 < 14; k++) {
     const x = (rnd() - 0.5) * 220, z = (rnd() - 0.5) * 220, h = heightAt(x, z);
-    if (h < 1.5 || h > 10 || slopeAt(x, z) > 0.3 || Math.hypot(x - SPAWN.x, z - SPAWN.z) < 22 || corr(x, z) < 14 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
+    if (h < 1.5 || h > 10 || slopeAt(x, z) > 0.3 || Math.hypot(x - SPAWN.x, z - SPAWN.z) < 22 || Math.hypot(x - PIER.x, z - PIER.z) < 12 || corr(x, z) < 14 || pathAt(x, z) > 0.02 || inCabin(x, z, 6)) continue;
     heroOffs.push(x, h - 0.2, z, 1.0 + rnd() * 0.7); heroRands.push(rnd(), rnd());
+  }
+
+  // spatial hash for fast O(1) tree & hero-tree trunk collision
+  const TCELL = 8, TG = Math.ceil(SIZE / TCELL), treeGrid = new Array(TG * TG);
+  function addCollider(x, z, r, idx) {
+    const gx = Math.floor((x + HALF) / TCELL), gz = Math.floor((z + HALF) / TCELL);
+    if (gx < 0 || gx >= TG || gz < 0 || gz >= TG) return;
+    const k = gz * TG + gx; (treeGrid[k] || (treeGrid[k] = [])).push({ x, z, r, i: idx });
+  }
+  for (let i = 0; i < treeOffs.length; i += 4) addCollider(treeOffs[i], treeOffs[i + 2], Math.min(0.68, Math.max(0.45, 0.22 * treeOffs[i + 3])), i >> 2);
+  for (let i = 0; i < heroOffs.length; i += 4) addCollider(heroOffs[i], heroOffs[i + 2], Math.min(0.90, Math.max(0.68, 0.45 * heroOffs[i + 3])), -1);
+  function blocked(x, z) {
+    if (inCabin(x, z, 0.55)) return true;
+    const lim = Math.min(cfg.trees, treeOffs.length >> 2);
+    const gx = Math.floor((x + HALF) / TCELL), gz = Math.floor((z + HALF) / TCELL);
+    for (let dz = -1; dz <= 1; dz++) {
+      const nz = gz + dz; if (nz < 0 || nz >= TG) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = gx + dx; if (nx < 0 || nx >= TG) continue;
+        const cell = treeGrid[nz * TG + nx]; if (!cell) continue;
+        for (let k = 0; k < cell.length; k++) {
+          const c = cell[k]; if (c.i >= lim) continue;
+          const ox = x - c.x, oz = z - c.z;
+          if (ox * ox + oz * oz < c.r * c.r) return true;
+        }
+      }
+    }
+    return false;
   }
 
   // ---------- terrain mesh ----------
@@ -154,9 +182,9 @@ void main(){
   vec3 rock=uHill*(0.8+0.6*n2)*1.25*(0.8+0.4*dtA.g); float rm=smoothstep(0.2,0.42,sl+n1*0.06);
   vec3 c=mix(g,rock,rm);
   float sand=(1.-smoothstep(0.3,1.2,vWP.y+n2*0.3))*(1.-rm); c=mix(c,uSand,sand);
-  c*=mix(1.,0.5,smoothstep(0.1,-1.6,vWP.y));
+  c*=mix(0.5,1.,smoothstep(-1.6,0.1,vWP.y));
   float sn=smoothstep(30.,38.,vWP.y+n1*6.-sl*10.); c=mix(c,vec3(0.8,0.85,0.95),sn);
-  float fo=smoothstep(0.17,0.,abs(vWP.y-0.03-0.05*sin(uTime*1.1+vWP.x*0.7+vWP.z*0.5))); c=mix(c,vec3(1.),fo*0.5);
+  float fo=1.-smoothstep(0.,0.17,abs(vWP.y-0.03-0.05*sin(uTime*1.1+vWP.x*0.7+vWP.z*0.5))); c=mix(c,vec3(1.),fo*0.5);
   float ndl=max(dot(N,uSunW),0.);
   vec3 col=c*(uAmb*1.05+uSunCol*ndl*0.95)*vAO;
   gl_FragColor=vec4(applyFog(col,length(cameraPosition-vWP)),1.);
@@ -164,7 +192,7 @@ void main(){
 }));
   const terrain = new T.Mesh(tg, terrainMat); terrain.frustumCulled = false;
 
-  const lake = new T.Mesh(new T.PlaneGeometry(560, 560), waterMat); lake.rotation.x = -Math.PI / 2; lake.position.y = 0;
+  const lake = new T.Mesh(new T.PlaneGeometry(340, 340), waterMat); lake.rotation.x = -Math.PI / 2; lake.position.y = 0;
 
   // ---------- mountain rings ----------
   function ringGeo(R, base, amp, jag, ph, seg) {
@@ -179,7 +207,7 @@ void main(){
     }
     const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(p, 3)); g.setIndex(ix); return g;
   }
-  const rings = [new T.Mesh(ringGeo(258, 8, 40, false, 0.7, 320), hillMat(0.85, 0)), new T.Mesh(ringGeo(345, 30, 95, true, 2.2, 360), hillMat(0.7, 1))];
+  const rings = [new T.Mesh(ringGeo(232, 8, 38, false, 0.7, 320), hillMat(0.85, 0)), new T.Mesh(ringGeo(285, 26, 86, true, 2.2, 360), hillMat(0.7, 1))];
   rings.forEach(r => { r.frustumCulled = false; });
 
   // ---------- instanced forest ----------
@@ -240,37 +268,53 @@ void main(){
   }
   function fillChunk(m, cx, cz) {
     const g = m.geometry, off = g.attributes.aOff.array, ay = g.attributes.aY.array;
+    const lim = cfg.gd;
     let s = (Math.imul(cx + 1000, 73856093) ^ Math.imul(cz + 1000, 19349663)) >>> 0 || 1;
     const r = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
     const x0 = cx * CS, z0 = cz * CS;
-    for (let i = 0; i < GD_MAX; i++) {
-      const x = x0 + r() * CS, z = z0 + r() * CS, h = heightAt(x, z), rh = r(), ang = r();
-      if (h < 0.45 || h > 28 || Math.abs(x) > HALF - 4 || Math.abs(z) > HALF - 4 || slopeAt(x, z) > 0.62 || pathAt(x, z) > 0.3 || inCabin(x, z, 0.9) || onPier(x, z)) { off[i * 4] = 99999; off[i * 4 + 1] = 99999; off[i * 4 + 2] = 0; off[i * 4 + 3] = 0; ay[i] = 0; continue; }
-      const patch = 0.65 + 0.9 * fb(x * 0.06 + 5, z * 0.06 + 5, 2);
-      off[i * 4] = x; off[i * 4 + 1] = z; off[i * 4 + 2] = (0.45 + rh * 0.75) * patch; off[i * 4 + 3] = ang; ay[i] = h - 0.02;
+    let n = 0;
+    if (x0 + CS > -HALF + 4 && x0 < HALF - 4 && z0 + CS > -HALF + 4 && z0 < HALF - 4) {
+      for (let i = 0; i < lim; i++) {
+        const x = x0 + r() * CS, z = z0 + r() * CS, rh = r(), ang = r();
+        const h = heightAt(x, z);
+        if (h < 0.45 || h > 28 || Math.abs(x) > HALF - 4 || Math.abs(z) > HALF - 4 || slopeAt(x, z) > 0.62 || pathAt(x, z) > 0.3 || inCabin(x, z, 0.9) || onPorch(x, z) || onPier(x, z)) continue;
+        const patch = 0.65 + 0.9 * fb(x * 0.06 + 5, z * 0.06 + 5, 2);
+        const o = n * 4;
+        off[o] = x; off[o + 1] = z; off[o + 2] = (0.45 + rh * 0.75) * patch; off[o + 3] = ang; ay[n] = h - 0.02;
+        n++;
+      }
     }
-    g.attributes.aOff.needsUpdate = true; g.attributes.aY.needsUpdate = true; m.userData.key = cx + ',' + cz; m.userData.cx = cx; m.userData.cz = cz;
+    if (n > 0) { g.attributes.aOff.needsUpdate = true; g.attributes.aY.needsUpdate = true; }
+    m.userData.key = cx + ',' + cz; m.userData.cx = cx; m.userData.cz = cz;
+    m.userData.count = n; m.userData.gd = lim;
   }
   const keyOf = (cx, cz) => cx + ',' + cz;
   function updateGrass(px, pz, camFx, camFz) {
     const R = cfg.gr, rc = Math.ceil(R / CS) + 1, pcx = Math.floor(px / CS), pcz = Math.floor(pz / CS);
+    const maxMake = cfg.gd <= 1300 ? 4 : 2;
     madeThisFrame = 0;
     for (const [k, m] of chunks) {
       const cxm = (m.userData.cx + 0.5) * CS, czm = (m.userData.cz + 0.5) * CS;
       if (Math.hypot(cxm - px, czm - pz) > R + CS * 1.6) { chunks.delete(k); m.visible = false; m.geometry.instanceCount = 0; pool.push(m); }
     }
-    for (let dz = -rc; dz <= rc; dz++) for (let dx = -rc; dx <= rc; dx++) {
-      const cx = pcx + dx, cz = pcz + dz, mx = (cx + 0.5) * CS, mz = (cz + 0.5) * CS, d = Math.hypot(mx - px, mz - pz);
-      if (d > R + CS * 0.7 || Math.abs(mx) > HALF || Math.abs(mz) > HALF) continue;
-      const k = keyOf(cx, cz); let m = chunks.get(k);
-      if (!m) {
-        if (madeThisFrame >= 2) continue; madeThisFrame++;
-        m = pool.pop() || makeChunk(); fillChunk(m, cx, cz); chunks.set(k, m);
+    // iterate near-to-far rings so chunks around the player always populate first
+    for (let ring = 0; ring <= rc; ring++) {
+      for (let dz = -ring; dz <= ring; dz++) for (let dx = -ring; dx <= ring; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+        const cx = pcx + dx, cz = pcz + dz, mx = (cx + 0.5) * CS, mz = (cz + 0.5) * CS, d = Math.hypot(mx - px, mz - pz);
+        if (d > R + CS * 0.7 || Math.abs(mx) > HALF || Math.abs(mz) > HALF) continue;
+        const k = keyOf(cx, cz); let m = chunks.get(k);
+        if (!m) {
+          if (madeThisFrame >= maxMake) continue; madeThisFrame++;
+          m = pool.pop() || makeChunk(); fillChunk(m, cx, cz); chunks.set(k, m);
+        }
+        const count = m.userData.count || 0;
+        if (count === 0) { m.visible = false; m.geometry.instanceCount = 0; continue; }
+        const ahead = (mx - px) * camFx + (mz - pz) * camFz;
+        const lod = d < 14 ? 1 : (d < 30 ? 0.42 : 0.16);
+        m.visible = ahead > -CS * 1.35;
+        m.geometry.instanceCount = Math.min(count, Math.max(1, Math.floor(count * lod)));
       }
-      const ahead = (mx - px) * camFx + (mz - pz) * camFz;
-      const lod = d < 14 ? 1 : (d < 30 ? 0.42 : 0.16);
-      m.visible = ahead > -CS * 0.9;
-      m.geometry.instanceCount = Math.min(GD_MAX, Math.floor(cfg.gd * lod));
     }
   }
 
@@ -278,20 +322,27 @@ void main(){
   const stageObjs = [ground, water, ...hills, treesM, heroM, bushM, grass];
   const worldObjs = [terrain, lake, ...rings, wTrees, wHero, wBush, grassGroup];
   function setTier(i) {
-    cfg = TABLE[Math.max(0, Math.min(4, i))];
+    const next = TABLE[Math.max(0, Math.min(4, i))];
+    const gdChanged = next.gd !== cfg.gd;
+    cfg = next;
     wTrees.geometry.instanceCount = Math.min(cfg.trees, treeOffs.length / 4);
     wBush.geometry.instanceCount = Math.min(cfg.bush, bushOffs.length / 4);
     wHero.geometry.instanceCount = heroOffs.length / 4;
     grassMat.uniforms.uFade.value = cfg.gr;
-    // force chunk instance counts to refresh next update
+    if (gdChanged && chunks.size > 0) {
+      for (const m of chunks.values()) { m.visible = false; m.geometry.instanceCount = 0; pool.push(m); }
+      chunks.clear();
+    }
   }
   function enter(scene, tierIdx) {
     if (!built) { built = true; for (const o of worldObjs) scene.add(o); }
     setTier(tierIdx); active = true;
-    for (const o of stageObjs) o.visible = false; for (const o of worldObjs) o.visible = true; birds.visible = false;
+    for (const o of stageObjs) o.visible = false; for (const o of worldObjs) o.visible = true;
+    World.setWalkMode(true);
   }
   function leave() {
-    active = false; for (const o of stageObjs) o.visible = true; for (const o of worldObjs) o.visible = false; birds.visible = true;
+    active = false; for (const o of stageObjs) o.visible = true; for (const o of worldObjs) o.visible = false;
+    World.setWalkMode(false);
   }
   function update(px, py, pz, fx, fz, dt) {
     if (!active) return;
@@ -321,5 +372,5 @@ void main(){
     ctx.putImageData(im, 0, 0);
   }
 
-  return { SIZE, HALF, SPAWN, CAB, PIER, SHORE, PATH, heightAt, surfaceAt, blocked, onPier, slopeAt, enter, leave, update, setTier, drawMini, get active() { return active; }, lakes: LAKES };
+  return { SIZE, HALF, SPAWN, CAB, PIER, SHORE, PATH, heightAt, surfaceAt, blocked, onPier, onPorch, slopeAt, enter, leave, update, setTier, drawMini, get active() { return active; }, lakes: LAKES };
 })();
