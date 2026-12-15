@@ -79,8 +79,11 @@ const Land = (function () {
   const detailTex = new T.DataTexture(detail, DT, DT, T.RGBAFormat); detailTex.wrapS = detailTex.wrapT = T.RepeatWrapping; detailTex.minFilter = T.LinearMipmapLinearFilter; detailTex.magFilter = T.LinearFilter; detailTex.generateMipmaps = true; detailTex.needsUpdate = true;
   const inCabin = (x, z, m) => Math.abs(x - CAB.x) < CAB.w / 2 + m && Math.abs(z - CAB.z) < CAB.d / 2 + m;
   const onPorch = (x, z) => x >= CAB.x + CAB.w / 2 - 0.1 && x <= CAB.x + CAB.w / 2 + 1.85 && Math.abs(z - CAB.z) <= CAB.d * 0.35 + 0.08;
-  function pierLocal(x, z) { const rx = x - PIER.x, rz = z - PIER.z, a = rx * PIER.dx + rz * PIER.dz, b = -rx * PIER.dz + rz * PIER.dx; return { a, b }; }
-  function onPier(x, z) { const q = pierLocal(x, z); return q.a > -1.2 && q.a < PIER.len && Math.abs(q.b) < PIER.w / 2; }
+  function onPier(x, z) {
+    const rx = x - PIER.x, rz = z - PIER.z;
+    const a = rx * PIER.dx + rz * PIER.dz, b = -rx * PIER.dz + rz * PIER.dx;
+    return a > -1.2 && a < PIER.len && Math.abs(b) < PIER.w / 2;
+  }
   function surfaceAt(x, z) { const h = heightAt(x, z); if (onPier(x, z)) return Math.max(h, PIER.y); if (onPorch(x, z)) return Math.max(h, CAB.y + 0.19); return h; }
 
   // seeded rng
@@ -253,31 +256,35 @@ void main(){
   gl_FragColor=vec4(applyFog(c,vD),1.);
 }`
   }));
-  const chunks = new Map(), pool = [];
+  const chunks = new Map(), activeList = [], pool = [];
   const grassGroup = new T.Group(); grassGroup.visible = false;
   const TABLE = [
     { trees: 70, bush: 40, gr: 22, gd: 600 }, { trees: 140, bush: 90, gr: 32, gd: 1300 }, { trees: 260, bush: 160, gr: 44, gd: 2400 },
     { trees: 400, bush: 240, gr: 56, gd: 3500 }, { trees: 560, bush: 320, gr: 66, gd: 4500 }
   ];
-  let cfg = TABLE[3], active = false, built = false, madeThisFrame = 0;
+  let cfg = TABLE[3], tier = 3, active = false, built = false, madeThisFrame = 0;
   function makeChunk() {
     const g = new T.InstancedBufferGeometry(); g.index = grassBase.index; g.attributes.position = grassBase.attributes.position;
     const off = new T.InstancedBufferAttribute(new Float32Array(GD_MAX * 4), 4), ay = new T.InstancedBufferAttribute(new Float32Array(GD_MAX), 1);
     g.setAttribute('aOff', off); g.setAttribute('aY', ay); g.instanceCount = 0;
     const m = new T.Mesh(g, grassMat); m.frustumCulled = false; grassGroup.add(m); return m;
   }
+  const keyOf = (cx, cz) => ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
   function fillChunk(m, cx, cz) {
     const g = m.geometry, off = g.attributes.aOff.array, ay = g.attributes.aY.array;
     const lim = cfg.gd;
     let s = (Math.imul(cx + 1000, 73856093) ^ Math.imul(cz + 1000, 19349663)) >>> 0 || 1;
-    const r = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
     const x0 = cx * CS, z0 = cz * CS;
     let n = 0;
     if (x0 + CS > -HALF + 4 && x0 < HALF - 4 && z0 + CS > -HALF + 4 && z0 < HALF - 4) {
       for (let i = 0; i < lim; i++) {
-        const x = x0 + r() * CS, z = z0 + r() * CS, rh = r(), ang = r();
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0; const x = x0 + (s / 4294967296) * CS;
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0; const z = z0 + (s / 4294967296) * CS;
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0; const rh = s / 4294967296;
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0; const ang = s / 4294967296;
+        if (Math.abs(x) > HALF - 4 || Math.abs(z) > HALF - 4 || inCabin(x, z, 0.9) || onPorch(x, z) || onPier(x, z)) continue;
         const h = heightAt(x, z);
-        if (h < 0.45 || h > 28 || Math.abs(x) > HALF - 4 || Math.abs(z) > HALF - 4 || slopeAt(x, z) > 0.62 || pathAt(x, z) > 0.3 || inCabin(x, z, 0.9) || onPorch(x, z) || onPier(x, z)) continue;
+        if (h < 0.45 || h > 28 || pathAt(x, z) > 0.3 || slopeAt(x, z) > 0.62) continue;
         const patch = 0.65 + 0.9 * fb(x * 0.06 + 5, z * 0.06 + 5, 2);
         const o = n * 4;
         off[o] = x; off[o + 1] = z; off[o + 2] = (0.45 + rh * 0.75) * patch; off[o + 3] = ang; ay[n] = h - 0.02;
@@ -285,35 +292,46 @@ void main(){
       }
     }
     if (n > 0) { g.attributes.aOff.needsUpdate = true; g.attributes.aY.needsUpdate = true; }
-    m.userData.key = cx + ',' + cz; m.userData.cx = cx; m.userData.cz = cz;
-    m.userData.count = n; m.userData.gd = lim;
+    const ud = m.userData;
+    ud.key = keyOf(cx, cz); ud.cx = cx; ud.cz = cz; ud.count = n; ud.gd = lim;
   }
-  const keyOf = (cx, cz) => cx + ',' + cz;
   function updateGrass(px, pz, camFx, camFz) {
     const R = cfg.gr, rc = Math.ceil(R / CS) + 1, pcx = Math.floor(px / CS), pcz = Math.floor(pz / CS);
-    const maxMake = cfg.gd <= 1300 ? 4 : 2;
+    const maxMake = (tier <= 2 || cfg.gd <= 1800) ? 1 : 2;
+    const evictR = R + CS * 1.6, evictR2 = evictR * evictR;
+    const addR = R + CS * 0.7, addR2 = addR * addR;
     madeThisFrame = 0;
-    for (const [k, m] of chunks) {
-      const cxm = (m.userData.cx + 0.5) * CS, czm = (m.userData.cz + 0.5) * CS;
-      if (Math.hypot(cxm - px, czm - pz) > R + CS * 1.6) { chunks.delete(k); m.visible = false; m.geometry.instanceCount = 0; pool.push(m); }
+    for (let i = activeList.length - 1; i >= 0; i--) {
+      const m = activeList[i], ud = m.userData;
+      const ex = (ud.cx + 0.5) * CS - px, ez = (ud.cz + 0.5) * CS - pz;
+      if (ex * ex + ez * ez > evictR2) {
+        chunks.delete(ud.key); m.visible = false; m.geometry.instanceCount = 0; pool.push(m);
+        const last = activeList.length - 1;
+        if (i !== last) activeList[i] = activeList[last];
+        activeList.pop();
+      }
     }
     // iterate near-to-far rings so chunks around the player always populate first
     for (let ring = 0; ring <= rc; ring++) {
-      for (let dz = -ring; dz <= ring; dz++) for (let dx = -ring; dx <= ring; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-        const cx = pcx + dx, cz = pcz + dz, mx = (cx + 0.5) * CS, mz = (cz + 0.5) * CS, d = Math.hypot(mx - px, mz - pz);
-        if (d > R + CS * 0.7 || Math.abs(mx) > HALF || Math.abs(mz) > HALF) continue;
-        const k = keyOf(cx, cz); let m = chunks.get(k);
-        if (!m) {
-          if (madeThisFrame >= maxMake) continue; madeThisFrame++;
-          m = pool.pop() || makeChunk(); fillChunk(m, cx, cz); chunks.set(k, m);
+      for (let dz = -ring; dz <= ring; dz++) {
+        const stepX = (dz === -ring || dz === ring || ring === 0) ? 1 : ring * 2;
+        for (let dx = -ring; dx <= ring; dx += stepX) {
+          const cx = pcx + dx, cz = pcz + dz, mx = (cx + 0.5) * CS, mz = (cz + 0.5) * CS;
+          if (Math.abs(mx) > HALF || Math.abs(mz) > HALF) continue;
+          const rx = mx - px, rz = mz - pz, d2 = rx * rx + rz * rz;
+          if (d2 > addR2) continue;
+          const k = keyOf(cx, cz); let m = chunks.get(k);
+          if (!m) {
+            if (madeThisFrame >= maxMake) continue; madeThisFrame++;
+            m = pool.pop() || makeChunk(); fillChunk(m, cx, cz); chunks.set(k, m); activeList.push(m);
+          }
+          const count = m.userData.count || 0;
+          if (count === 0) { m.visible = false; m.geometry.instanceCount = 0; continue; }
+          const ahead = rx * camFx + rz * camFz;
+          const lod = d2 < 196 ? 1 : (d2 < 900 ? 0.42 : 0.16);
+          m.visible = ahead > -CS * 1.35;
+          m.geometry.instanceCount = Math.min(count, Math.max(1, Math.floor(count * lod)));
         }
-        const count = m.userData.count || 0;
-        if (count === 0) { m.visible = false; m.geometry.instanceCount = 0; continue; }
-        const ahead = (mx - px) * camFx + (mz - pz) * camFz;
-        const lod = d < 14 ? 1 : (d < 30 ? 0.42 : 0.16);
-        m.visible = ahead > -CS * 1.35;
-        m.geometry.instanceCount = Math.min(count, Math.max(1, Math.floor(count * lod)));
       }
     }
   }
@@ -322,15 +340,18 @@ void main(){
   const stageObjs = [ground, water, ...hills, treesM, heroM, bushM, grass];
   const worldObjs = [terrain, lake, ...rings, wTrees, wHero, wBush, grassGroup];
   function setTier(i) {
-    const next = TABLE[Math.max(0, Math.min(4, i))];
+    const nextTier = Math.max(0, Math.min(4, i | 0));
+    const next = TABLE[nextTier];
     const gdChanged = next.gd !== cfg.gd;
+    tier = nextTier;
     cfg = next;
     wTrees.geometry.instanceCount = Math.min(cfg.trees, treeOffs.length / 4);
     wBush.geometry.instanceCount = Math.min(cfg.bush, bushOffs.length / 4);
     wHero.geometry.instanceCount = heroOffs.length / 4;
     grassMat.uniforms.uFade.value = cfg.gr;
-    if (gdChanged && chunks.size > 0) {
-      for (const m of chunks.values()) { m.visible = false; m.geometry.instanceCount = 0; pool.push(m); }
+    if (gdChanged && activeList.length > 0) {
+      for (let j = 0; j < activeList.length; j++) { const m = activeList[j]; m.visible = false; m.geometry.instanceCount = 0; pool.push(m); }
+      activeList.length = 0;
       chunks.clear();
     }
   }

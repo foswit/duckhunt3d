@@ -413,7 +413,7 @@ const World = {
   applyTheme(dt, snap) {
     const k = snap ? 1 : 1 - Math.exp(-dt * 1.3 * this.rate);
     const tg = THEMES[themeTarget];
-    for (const key of COLKEYS) cur[key].lerp(tg[key], k);
+    for (let i = 0; i < COLKEYS.length; i++) { const key = COLKEYS[i]; cur[key].lerp(tg[key], k); }
     for (let i = 0; i < cur.nums.length; i++) cur.nums[i] += (tg.nums[i] - cur.nums[i]) * k;
     const n = cur.nums;
     U.uFogDen.value = n[0];
@@ -468,6 +468,7 @@ const Weapon = (function () {
   const wScene = new T.Scene(), wCam = new T.PerspectiveCamera(52, 16 / 9, 0.02, 5.0), wMuzU = { value: 0 };
   const cl = (v, a, b) => Math.max(a, Math.min(b, v));
   const sm = (a, b, x) => { const t = cl((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const damp = (k, dt) => 1 - Math.exp(-k * dt);
   const WVERT = `varying vec3 vN,vV,vP;void main(){vP=position;vec4 mv=modelViewMatrix*vec4(position,1.);vN=normalize(normalMatrix*normal);vV=-mv.xyz;gl_Position=projectionMatrix*mv;}`;
   const WFRAG = `varying vec3 vN,vV,vP;uniform vec3 uSunV,uSunCol,uAmb,uRimCol,uTop,uHor,uCol,uCol2;uniform float uRough,uMetal,uWood,uEmis,uMuzzle;
 void main(){
@@ -632,7 +633,8 @@ gl_FragColor=vec4(mix(vec3(1.,.42,.08),vec3(1.,.96,.78),clamp(core*1.2,0.,1.))*m
       rec *= Math.exp(-dt * 12); snapK *= Math.exp(-dt * 16);
       if (flT > 0) { flT = Math.max(0, flT - dt); const f = flT / 0.06; flG.visible = f > 0.01; flMat.uniforms.uAlpha.value = f; wMuzU.value = f * 1.15; }
       else { flG.visible = false; wMuzU.value = 0; }
-      for (const s of pool) {
+      for (let i = 0; i < pool.length; i++) {
+        const s = pool[i];
         if (!s.a) continue; s.l -= dt; s.vy -= 4.8 * dt;
         s.m.position.x += s.vx * dt; s.m.position.y += s.vy * dt; s.m.position.z += s.vz * dt;
         s.m.rotation.x += s.rx * dt; s.m.rotation.y += s.ry * dt; s.m.rotation.z += s.rz * dt;
@@ -656,25 +658,29 @@ gl_FragColor=vec4(mix(vec3(1.,.42,.08),vec3(1.,.96,.78),clamp(core*1.2,0.,1.))*m
       } else { chShells[0].visible = chShells[1].visible = false; }
       barPiv.rotation.x = -relOpen * 0.66; levPiv.rotation.y = -lev * 0.58;
 
+      const arK = wCam.aspect > 1.85 ? cl(1 + (wCam.aspect - 1.85) * 0.16, 1, 1.12) : cl(wCam.aspect / 1.1, 0.45, 1);
       if (mode === 'walk') {
         const spd = st.speed || 0, gr = st.grounded !== undefined ? !!st.grounded : true;
         if (gr && !wasG) lVel = -0.32; wasG = gr;
-        lVel += (-lDip * 85 - lVel * 12) * dt; lDip = cl(lDip + lVel * dt, -0.06, 0.04);
-        const ads = sm(0, 0.65, zoom), tuck = sm(0.58, 0.74, zoom);
-        sprA += (((st.sprint && relT <= 0 && ads < 0.15) ? 1 : 0) - sprA) * Math.min(1, dt * 9);
+        const sdt = dt > 0.033 ? 0.033 : dt;
+        lVel += (-lDip * 85 - lVel * 12) * sdt; lDip = cl(lDip + lVel * sdt, -0.06, 0.04);
+        const ads = sm(0, 0.56, zoom), tuck = sm(0.56, 0.74, zoom);
+        sprA += (((st.sprint && relT <= 0 && ads < 0.15) ? 1 : 0) - sprA) * damp(10, dt);
         if (gr && spd > 0.35) bobP += dt * (4.2 + spd * 0.95);
-        const bS = (1 - ads * 0.82) * (gr ? cl(spd / 5.5, 0, 1.25) : 0);
+        const bS = (1 - ads * 0.90) * (gr ? cl(spd / 5.5, 0, 1.25) : 0);
         const bx = Math.cos(bobP) * 0.012 * bS, by = (Math.abs(Math.sin(bobP)) - 0.5) * 0.016 * bS;
-        const brX = Math.sin(t * 1.7) * 0.0022 * (1 - ads * 0.7), brY = Math.cos(t * 1.3) * 0.0026 * (1 - ads * 0.7);
-        swX += (cl(-(st.yawDelta || 0) * 1.4, -0.055, 0.055) - swX) * Math.min(1, dt * 11);
-        swY += (cl(-(st.pitchDelta || 0) * 1.2, -0.045, 0.045) - swY) * Math.min(1, dt * 11);
-        const adsY = scopeG.visible ? -0.118 : -0.102, mS = 1 - ads * 0.7, arK = cl(wCam.aspect / 1.1, 0.45, 1);
+        const brS = 1 - ads * 0.88;
+        const brX = Math.sin(t * 1.7) * 0.0022 * brS, brY = Math.cos(t * 1.3) * 0.0026 * brS;
+        const rate = (1 / 60) / Math.max(dt, 0.0025), swK = damp(12, dt);
+        swX += (cl(-(st.yawDelta || 0) * rate * 1.4, -0.055, 0.055) - swX) * swK;
+        swY += (cl(-(st.pitchDelta || 0) * rate * 1.2, -0.045, 0.045) - swY) * swK;
+        const adsY = scopeG.visible ? -0.118 : -0.102, mS = 1 - ads * 0.82, rS = 1 - ads * 0.72;
         root.position.set(0.21 * arK * (1 - ads) - 0.03 * sprA + bx + brX + swX * mS - relLift * 0.04, -0.205 * (1 - ads) + adsY * ads - 0.038 * sprA - tuck * 0.14 + by + brY + lDip + swY * mS - relLift * 0.02, -0.34 * (1 - ads) - 0.26 * ads + 0.03 * sprA);
-        root.rotation.set(0.02 * (1 - ads) - 0.14 * sprA + swY * 0.6, -0.04 * (1 - ads) + 0.36 * sprA + swX * 0.8 + relLift * 0.24, 0.12 * sprA + relLift * 0.30 - bx * 1.2);
+        root.rotation.set(0.02 * (1 - ads) - 0.14 * sprA + swY * 0.6 * rS, -0.04 * (1 - ads) + 0.36 * sprA + swX * 0.8 * rS + relLift * 0.24, 0.12 * sprA + relLift * 0.30 - bx * 1.2);
       } else {
-        idlA += ((mode === 'classic_idle' ? 1 : 0) - idlA) * Math.min(1, dt * 6);
-        cX += (cl(st.mouseX || 0, -1, 1) - cX) * Math.min(1, dt * 14); cY += (cl(st.mouseY || 0, -1, 1) - cY) * Math.min(1, dt * 14);
-        const arK = cl(wCam.aspect / 1.1, 0.45, 1);
+        idlA += ((mode === 'classic_idle' ? 1 : 0) - idlA) * damp(6.5, dt);
+        const cK = damp(16, dt);
+        cX += (cl(st.mouseX || 0, -1, 1) - cX) * cK; cY += (cl(st.mouseY || 0, -1, 1) - cY) * cK;
         root.position.set(0.27 * arK + cX * 0.065 * arK - relLift * 0.04, -0.25 + cY * 0.038 + Math.sin(t * 1.6) * 0.003 - idlA * 0.045 - relLift * 0.02, -0.39);
         root.rotation.set(cY * 0.26 + 0.08 - idlA * 0.15, -cX * 0.40 + relLift * 0.22, -cX * 0.05 + relLift * 0.26);
       }
@@ -740,15 +746,16 @@ class WeaponPass extends T.Pass {
     renderer.autoClear = old;
   }
 }
-const _sv = new T.Vector3();
+const _sv = new T.Vector3(), _sz = new T.Vector2();
 const Post = {
-  ok: false, shockT: 9, shockX: 0.5, shockY: 0.5, punchV: 0, slow: 0, slowT: 0, q: null, composer: null, bloom: null, fin: null,
+  ok: false, shockT: 9, shockX: 0.5, shockY: 0.5, punchV: 0, slow: 0, slowT: 0, q: null, composer: null, bloom: null, fin: null, wPass: null, _lastPunchOp: '',
   init(renderer, scene, camera) {
     this.renderer = renderer; this.scene = scene; this.camera = camera; this.punchEl = document.getElementById('punch');
     Weapon.init();
     const s = size0(renderer); Weapon.resize(Math.max(1, s.x), Math.max(1, s.y));
   },
   _dispose() {
+    this.wPass = null;
     if (this.bloom) {
       try {
         this.bloom.dispose();
@@ -800,11 +807,11 @@ const Post = {
         this.composer = new T.EffectComposer(r, rt);
         this.composer._width = w; this.composer._height = h; this.composer._pixelRatio = pr;
         this.composer.addPass(new T.RenderPass(this.scene, this.camera));
-        this.composer.addPass(new WeaponPass());
+        this.wPass = new WeaponPass(); this.composer.addPass(this.wPass);
         if (q.bloom) { this.bloom = new T.UnrealBloomPass(new T.Vector2(rw, rh), 0.3, 0.55, 1.15); this.composer.addPass(this.bloom); }
         this.fin = new T.ShaderPass(FinalShader); this.composer.addPass(this.fin);
         r.toneMapping = T.NoToneMapping; r.outputEncoding = T.LinearEncoding; this.ok = true;
-        if (this.punchEl) this.punchEl.style.opacity = '0';
+        if (this.punchEl) { this.punchEl.style.opacity = '0'; this._lastPunchOp = '0'; }
       } catch (e) { this._dispose(); this.ok = false; }
     }
     if (!this.ok) { r.toneMapping = T.ACESFilmicToneMapping; r.outputEncoding = T.sRGBEncoding; }
@@ -825,7 +832,10 @@ const Post = {
     this.punchV *= Math.exp(-dt * 9); this.slow += (this.slowT - this.slow) * (1 - Math.exp(-dt * 8));
     if (!this.ok) {
       r.toneMappingExposure = g.exp * 1.0 * (1 + g.flash * 0.42);
-      if (this.punchEl) this.punchEl.style.opacity = this.punchV > 0.02 ? Math.min(0.4, this.punchV * 0.22 + this.slow * 0.1) : (this.slow > 0.05 ? this.slow * 0.1 : 0);
+      if (this.punchEl) {
+        const op = this.punchV > 0.02 ? Math.min(0.4, this.punchV * 0.22 + this.slow * 0.1).toFixed(3) : (this.slow > 0.05 ? (this.slow * 0.1).toFixed(3) : '0');
+        if (op !== this._lastPunchOp) { this.punchEl.style.opacity = op; this._lastPunchOp = op; }
+      }
       r.render(this.scene, this.camera);
       if (Weapon.isVisible()) {
         const old = r.autoClear; r.autoClear = false;
@@ -835,6 +845,7 @@ const Post = {
       }
       return;
     }
+    if (this.wPass) this.wPass.enabled = Weapon.isVisible();
     const u = this.fin.uniforms;
     this.shockT += dt; const sp = this.shockT / 0.75;
     u.uShock.value.set(this.shockX, this.shockY, sp < 1 ? sp : -1); u.uAsp.value = Math.max(0.1, this.w / Math.max(1, this.h)); u.uFlash.value = g.flash;
@@ -852,4 +863,4 @@ const Post = {
     this.composer.render(dt);
   }
 };
-function size0(r) { return r.getSize(new T.Vector2()); }
+function size0(r) { return r.getSize(_sz); }
