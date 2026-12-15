@@ -165,7 +165,7 @@ void main(){
   float fr=0.04+0.96*pow(max(1.-max(dot(n,V),0.),1e-4),4.);
   vec3 R=reflect(-V,n); R.y=abs(R.y);
   vec3 sk=mix(uHor,uTop,pow(max(clamp(R.y,0.,1.),1e-4),0.5));
-  vec3 col=mix(uDeep,sk,clamp(fr*1.4,0.,1.));
+  vec3 col=mix(uDeep,sk,clamp(fr*1.25,0.,0.82));
   float rds=max(dot(R,uSunW),0.);
   if(rds>0.65){
     float sp=pow(max(rds,1e-4),180.);
@@ -177,7 +177,7 @@ void main(){
 });
 finish(waterMat);
 const water = new T.Mesh(new T.PlaneGeometry(260, 46), waterMat);
-water.rotation.x = -Math.PI / 2; water.position.set(0, 0.05, -58);
+water.rotation.x = -Math.PI / 2; water.position.set(0, 0.18, -58);
 
 function ribbon(z, amp, base, f1, f2, ph, jag, seg) {
   const pos = [], idx = [];
@@ -537,7 +537,7 @@ void main(){
   float spec=pow(max(ndh,1e-4),mix(96.,10.,clamp(uRough,.05,1.)))*(.25+.95*(1.-uRough));
   vec3 R=reflect(-V,N),env=mix(uHor*.42,uTop*.85,smoothstep(-.25,.65,R.y));
   float fr=pow(max(1.-ndv,1e-4),3.2);
-  vec3 col=base*(1.-uMetal*.65)*(uAmb*.84+uSunCol*(.24+.88*ndl))+mix(vec3(1.),base,uMetal)*(uSunCol*spec*.95+env*(uMetal*.55+fr*.28)*(1.-uRough*.65))+uRimCol*fr*.22;
+  vec3 col=base*(1.-uMetal*.65)*(uAmb*.84+uSunCol*(.24+.88*ndl))+mix(vec3(1.),base,uMetal)*(uSunCol*spec*.95+env*(uMetal*.40+fr*.24)*(1.-uRough*.65))+uRimCol*fr*.22;
   float mf=max(dot(N,normalize(vec3(0.,.2,-1.))),0.)*.7+.3;
   col+=vec3(1.5,.85,.32)*uMuzzle*mf*(.55+.6*(1.-uRough))*mix(base,vec3(1.),.35)+uCol*uEmis;
   gl_FragColor=vec4(col,1.);
@@ -577,7 +577,7 @@ void main(){
     const BX = new T.BoxGeometry(1, 1, 1), CY = new T.CylinderGeometry(1, 1, 1, 10), PI2 = Math.PI / 2;
     _shG1 = new T.CylinderGeometry(0.0092, 0.0092, 0.036, 8); _shG2 = new T.CylinderGeometry(0.0098, 0.0098, 0.013, 8);
     const wood = wMat(0x7c4a26, { c2: 0x3b1e0c, r: 0.48, w: 1 }), rub = wMat(0x1b1a1d, { r: 0.92 }),
-      stl = wMat(0x9ca4ae, { r: 0.28, m: 0.88 }), blu = wMat(0x28313e, { r: 0.24, m: 0.86 }),
+      stl = wMat(0x6f7884, { r: 0.34, m: 0.80 }), blu = wMat(0x28313e, { r: 0.24, m: 0.86 }),
       bore = wMat(0x050608, { r: 0.95 }), brs = wMat(0xd6a638, { r: 0.22, m: 0.92 }),
       bead = wMat(0x66ff55, { r: 0.15, e: 1.9 }), opt = wMat(0x1e2228, { r: 0.36, m: 0.6 }),
       lens = wMat(0x1aa878, { r: 0.1, m: 0.4, e: 0.42 }), lth = wMat(0x4b2a17, { r: 0.78 }), red = wMat(0xb82420, { r: 0.42 });

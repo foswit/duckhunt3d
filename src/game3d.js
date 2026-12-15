@@ -43,7 +43,7 @@
   let PR = 1;
   $('app').appendChild(renderer.domElement);
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(55, 1, 0.1, 700);
+  const camera = new T.PerspectiveCamera(55, 1, 0.3, 700);
   const CAM = new T.Vector3(0, 2.2, 8), TGT = new T.Vector3(0, 5.2, -14);
   camera.position.copy(CAM); camera.lookAt(TGT); camera.updateMatrixWorld();
   World.init(scene);
@@ -952,7 +952,9 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
         const [sx, sy] = pinEdge(wV2.x, wV2.y, behind, 0.92, 0.86);
         const m = MARKS[n++];
         if (!m._vis) { m.style.display = 'block'; m._vis = true; }
-        m.style.transform = `translate3d(${((sx * 0.5 + 0.5) * iw).toFixed(1)}px,${((-sy * 0.5 + 0.5) * ih).toFixed(1)}px,0)`;
+        const mx = clamp((sx * 0.5 + 0.5) * iw, 34, iw - 34);
+        const my = clamp((-sy * 0.5 + 0.5) * ih, 56, ih - 48);
+        m.style.transform = `translate3d(${mx.toFixed(1)}px,${my.toFixed(1)}px,0) translate(-50%,-50%)`;
         const cls = 'mk' + (d.gold ? ' gold' : (d.boss ? ' boss' : '')) + (edge ? ' edge' : '');
         if (m._cls !== cls) { m._cls = cls; m.className = cls; }
         const txt = Math.round(Math.hypot(d.x - W.x, d.y - W.fy, d.z - W.z)) + 'm';
@@ -1015,7 +1017,9 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
         const [sx, sy] = pinEdge(wV2.x, wV2.y, wV2.z > 1, 0.9, 0.82);
         const w = wel.way;
         if (!w._vis) { w.style.display = 'block'; w._vis = true; }
-        w.style.transform = `translate3d(${((sx * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((-sy * 0.5 + 0.5) * innerHeight).toFixed(1)}px,0)`;
+        const wx = clamp((sx * 0.5 + 0.5) * innerWidth, 34, innerWidth - 34);
+        const wy = clamp((-sy * 0.5 + 0.5) * innerHeight, 56, innerHeight - 48);
+        w.style.transform = `translate3d(${wx.toFixed(1)}px,${wy.toFixed(1)}px,0) translate(-50%,-50%)`;
         const txt = Math.round(Math.hypot(W.x - px, W.z - pz)) + 'm';
         if (w._txt !== txt) { w._txt = txt; w.textContent = txt; }
       }
@@ -1623,5 +1627,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   World.onThunder = () => Sfx.play('thunder');
   $('info').addEventListener('click', (e) => { e.stopPropagation(); $('infomodal').classList.toggle('show'); syncCross(); e.currentTarget.blur(); });
   $('infoclose').addEventListener('click', (e) => { e.stopPropagation(); $('infomodal').classList.remove('show'); syncCross(); });
+  const unlockAudio = () => { Sfx.init(); if (typeof Music !== 'undefined') Music.init(); };
+  window.addEventListener('touchend', unlockAudio, { once: true, passive: true });
+  window.addEventListener('click', unlockAudio, { once: true, passive: true });
   window.__dh = { save: () => save, enterWalk, exitWalk, W, Land, Weapon: typeof Weapon !== 'undefined' ? Weapon : null, wShoot, startDemo, exitDemo, tiers: TIERS, setTier(i) { autoQ = false; applyTier(i); }, getTier: () => tier, tune, est: EST, G, update, shoot, action, dog, FX, camera, startGame, Post, World, renderer, scene, step(dt) { update(dt); if (G.mode !== 'title') hideTitleDucks(); Post.render(G.paused ? 0 : dt, G.clock); } };
 })();
