@@ -252,9 +252,9 @@ const Land = (function () {
     tg.setIndex(new T.BufferAttribute(idx, 1));
     terrainMat = finish(new T.ShaderMaterial({
       uniforms: { uTime: U.uTime, uA: { value: new T.Color() }, uB: { value: new T.Color() }, uHill: { value: new T.Color() }, uSand: { value: lin(0xd8c48a) }, uPath: { value: pathTex }, uDetail: { value: detailTex }, uDirt: { value: lin(0x8a6a44) }, uSunW: U.uSunW, uSunCol: U.uSunCol, uAmb: U.uAmb, uFogCol: U.uFogCol, uFogDen: U.uFogDen },
-      vertexShader: `attribute float aAO; varying vec3 vWP,vN; varying float vAO,vD; void main(){ vWP=position; vN=normal; vAO=aAO; vec4 mv=modelViewMatrix*vec4(position,1.); vD=length(mv.xyz); gl_Position=projectionMatrix*mv; }`,
+      vertexShader: `attribute float aAO; varying vec3 vWP,vN; varying float vAO; void main(){ vWP=position; vN=normal; vAO=aAO; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
       fragmentShader: NOISE + FOGF + `
-varying vec3 vWP,vN; varying float vAO,vD; uniform vec3 uA,uB,uHill,uSand,uSunW,uSunCol,uAmb,uDirt; uniform float uTime; uniform sampler2D uPath,uDetail;
+varying vec3 vWP,vN; varying float vAO; uniform vec3 uA,uB,uHill,uSand,uSunW,uSunCol,uAmb,uDirt; uniform float uTime; uniform sampler2D uPath,uDetail;
 void main(){
   vec3 N=normalize(vN); float sl=1.-N.y;
   float n1=fbm(vWP.xz*0.07), n2=vnoise(vWP.xz*1.3), n3=vnoise(vWP.xz*6.);
@@ -289,7 +289,7 @@ void main(){
   }
   float ndl=max(dot(N,uSunW),0.);
   vec3 col=c*(uAmb*1.05+uSunCol*ndl*0.95)*vAO;
-  gl_FragColor=vec4(applyFog(col,vD),1.);
+  gl_FragColor=vec4(applyFog(col,length(cameraPosition-vWP)),1.);
 }`
     }));
     terrain = new T.Mesh(tg, terrainMat); terrain.frustumCulled = false;

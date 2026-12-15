@@ -116,16 +116,17 @@ sky.renderOrder = -10; sky.frustumCulled = false;
 // ---------------- ground / water / hills ----------------
 const groundMat = new T.ShaderMaterial({
   uniforms: { uA: { value: new T.Color() }, uB: { value: new T.Color() }, uSunW: U.uSunW, uSunCol: U.uSunCol, uAmb: U.uAmb, uFogCol: U.uFogCol, uFogDen: U.uFogDen },
-  vertexShader: `varying vec3 vWP; varying float vD; void main(){vec4 w=modelMatrix*vec4(position,1.);vWP=w.xyz;vec4 mv=viewMatrix*w;vD=length(mv.xyz);gl_Position=projectionMatrix*mv;}`,
+  vertexShader: `varying vec3 vWP; void main(){vec4 w=modelMatrix*vec4(position,1.);vWP=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
   fragmentShader: NOISE + FOGF + `
-varying vec3 vWP; varying float vD; uniform vec3 uA,uB,uSunW,uSunCol,uAmb;
+varying vec3 vWP; uniform vec3 uA,uB,uSunW,uSunCol,uAmb;
 void main(){
   float n=fbm(vWP.xz*0.12); float m=0.5+0.5*sin(vWP.x*0.9+n*6.);
-  vec3 c=mix(uA,uB,smoothstep(0.3,0.75,n))*(0.88+0.12*m);
-  c*=0.55+0.45*smoothstep(-12.,-6.,vWP.z)+0.0; // darker near hedge shadow
+  float micro=vnoise(vWP.xz*2.6)*0.12+vnoise(vWP.xz*9.5)*0.06;
+  vec3 c=mix(uA,uB,smoothstep(0.3,0.75,n))*(0.82+0.12*m+micro);
+  c*=0.55+0.45*smoothstep(-12.,-6.,vWP.z); // darker near hedge shadow
   c*=1.-0.35*(1.-smoothstep(-10.,-8.,vWP.z))*smoothstep(-16.,-10.,vWP.z);
   vec3 lit=uAmb*0.95+uSunCol*max(uSunW.y,0.15)*0.5;
-  gl_FragColor=vec4(applyFog(c*lit,vD),1.);
+  gl_FragColor=vec4(applyFog(c*lit,length(cameraPosition-vWP)),1.);
 }`
 });
 finish(groundMat);
@@ -134,9 +135,9 @@ ground.rotation.x = -Math.PI / 2;
 
 const waterMat = new T.ShaderMaterial({
   uniforms: { uTime: U.uTime, uSunW: U.uSunW, uSunCol: U.uSunCol, uTop: U.uTop, uHor: U.uHor, uFogCol: U.uFogCol, uFogDen: U.uFogDen, uDeep: { value: new T.Color() } },
-  vertexShader: `varying vec3 vWP; varying float vD; void main(){vec4 w=modelMatrix*vec4(position,1.);vWP=w.xyz;vec4 mv=viewMatrix*w;vD=length(mv.xyz);gl_Position=projectionMatrix*mv;}`,
+  vertexShader: `varying vec3 vWP; void main(){vec4 w=modelMatrix*vec4(position,1.);vWP=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
   fragmentShader: NOISE + FOGF + `
-varying vec3 vWP; varying float vD; uniform float uTime; uniform vec3 uSunW,uSunCol,uTop,uHor,uDeep;
+varying vec3 vWP; uniform float uTime; uniform vec3 uSunW,uSunCol,uTop,uHor,uDeep;
 vec3 vnoiseG(vec2 p){
   vec2 i=floor(p),f=fract(p);
   vec2 u=f*f*(3.-2.*f),du=6.*f*(1.-f);
@@ -154,7 +155,9 @@ vec2 fbmGrad(vec2 p){
   return g/max(w,1e-4);
 }
 void main(){
-  vec3 V=normalize(cameraPosition-vWP);
+  vec3 toCam=cameraPosition-vWP;
+  float dist=length(toCam);
+  vec3 V=toCam/max(dist,1e-4);
   vec2 q1=vWP.xz*0.75+vec2(uTime*0.32,uTime*0.21);
   vec2 q2=vWP.xz*1.15+vec2(-uTime*0.24,uTime*0.29);
   vec2 dh=(fbmGrad(q1)*0.6+vnoiseG(q2).yz*0.4)*0.315;
@@ -169,7 +172,7 @@ void main(){
     float spk=smoothstep(0.76,0.92,vnoise(vWP.xz*2.8+vec2(uTime*0.5,-uTime*0.35)))*pow(max(rds,1e-4),30.);
     col+=uSunCol*(sp*2.4+spk*1.3);
   }
-  gl_FragColor=vec4(applyFog(col,vD),1.);
+  gl_FragColor=vec4(applyFog(col,dist),1.);
 }`
 });
 finish(waterMat);
@@ -336,8 +339,19 @@ function makeGrass() {
   const g = makeBladeGeo();
   const N = 30000, off = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) {
-    const z = -8.4 + rr() * 5.9, x = -26 + rr() * 52;
-    off[i * 4] = x; off[i * 4 + 1] = z; off[i * 4 + 2] = 0.75 + rr() * 0.85 + (z < -6 ? 0.25 : 0); off[i * 4 + 3] = rr();
+    let x, z, h;
+    if (i % 6 === 0) {
+      // Feathered foreground grass concentrated in front of the camera for natural transition on tall/portrait screens
+      const u = rr();
+      x = -16 + rr() * 32;
+      z = -2.5 + u * u * 5.4;
+      h = (0.38 + rr() * 0.48) * (1 - u * 0.5);
+    } else {
+      x = -26 + rr() * 52;
+      z = -8.4 + rr() * 5.9;
+      h = 0.75 + rr() * 0.85 + (z < -6 ? 0.25 : 0);
+    }
+    off[i * 4] = x; off[i * 4 + 1] = z; off[i * 4 + 2] = h; off[i * 4 + 3] = rr();
   }
   g.setAttribute('aOff', new T.InstancedBufferAttribute(off, 4)); g.instanceCount = N;
   const m = new T.ShaderMaterial({
@@ -669,7 +683,12 @@ gl_FragColor=vec4(mix(vec3(1.,.42,.08),vec3(1.,.96,.78),clamp(core*1.2,0.,1.))*m
       rec = recR = flT = relT = snapK = swX = swY = lDip = lVel = sprA = idlA = wMuzU.value = 0; ejec = false;
       if (built) { flG.visible = false; chShells.forEach(s => s.visible = false); pool.forEach(s => { s.a = s.m.visible = false; }); }
     },
-    resize(w, h) { wCam.aspect = Math.max(0.3, (w || 1) / Math.max(1, h || 1)); wCam.updateProjectionMatrix(); },
+    resize(w, h) {
+      const a = Math.max(0.3, (w || 1) / Math.max(1, h || 1));
+      wCam.aspect = a;
+      wCam.fov = a >= 1.0 ? 52 : Math.min(78, 52 * Math.pow(1.0 / a, 0.42));
+      wCam.updateProjectionMatrix();
+    },
     isVisible() { return built && vis; },
     render(r) { if (built && vis) r.render(wScene, wCam); },
     update(dt, t, st) {
@@ -703,7 +722,7 @@ gl_FragColor=vec4(mix(vec3(1.,.42,.08),vec3(1.,.96,.78),clamp(core*1.2,0.,1.))*m
       } else { chShells[0].visible = chShells[1].visible = false; }
       barPiv.rotation.x = -relOpen * 0.66; levPiv.rotation.y = -lev * 0.58;
 
-      const arK = wCam.aspect > 1.85 ? cl(1 + (wCam.aspect - 1.85) * 0.16, 1, 1.12) : cl(wCam.aspect / 1.1, 0.45, 1);
+      const arK = wCam.aspect > 1.85 ? cl(1 + (wCam.aspect - 1.85) * 0.16, 1, 1.12) : (wCam.aspect < 1.0 ? cl(wCam.aspect * 0.68, 0.26, 0.68) : cl(wCam.aspect / 1.1, 0.45, 1));
       if (mode === 'walk') {
         const spd = st.speed || 0, gr = st.grounded !== undefined ? !!st.grounded : true;
         if (gr && !wasG) lVel = -0.32; wasG = gr;

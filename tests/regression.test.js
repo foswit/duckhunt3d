@@ -81,6 +81,20 @@ const { open } = require('./helpers');
     assert.strictEqual(heldScale, 0.62, 'held duck scale should stay 0.62 after update');
     console.log('ok  dog: held duck scale preserved');
 
+    // 8. Visual pixel check: Classic ground must render green (not grey fog from vertex-interpolated vD)
+    const groundPx = await ev(() => {
+      __dh.setTier(1);
+      __dh.startGame();
+      for (let i = 0; i < 6; i++) __dh.step(0.05);
+      const gl = __dh.renderer.getContext();
+      const px = new Uint8Array(4);
+      // Sample lower-center foreground ground
+      gl.readPixels(Math.floor(gl.drawingBufferWidth * 0.3), Math.floor(gl.drawingBufferHeight * 0.08), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return [px[0], px[1], px[2]];
+    });
+    assert(groundPx[1] > groundPx[0] + 15 && groundPx[1] > groundPx[2] + 15, 'Classic foreground ground must be lush green, not fog-washed grey: rgb=' + JSON.stringify(groundPx));
+    console.log('ok  visual: Classic ground renders green (rgb ' + groundPx.join(',') + ')');
+
     assert.deepStrictEqual(errors, [], 'console/page errors:\n' + errors.join('\n'));
   } finally { await browser.close(); }
 })().catch((e) => { console.error('FAIL regression:', e.message); process.exit(1); });
