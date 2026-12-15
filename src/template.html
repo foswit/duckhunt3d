@@ -116,7 +116,7 @@ body.demo #cross{display:none!important}
 #whud{position:fixed;inset:0;display:none;z-index:8;pointer-events:none;font-family:var(--g);color:#fff}
 body.walk #whud{display:block}
 body.walk #hud,body.walk #cross,body.walk #title{display:none!important}
-#wscope{position:absolute;inset:0;z-index:0;opacity:0;pointer-events:none;background:radial-gradient(circle at 50% 50%,transparent 22%,#0007 35%,#000e 49%,#000 63%)}
+#wscope{position:absolute;inset:0;z-index:0;opacity:0;visibility:hidden;pointer-events:none;background:radial-gradient(circle at 50% 50%,transparent 22%,#0007 35%,#000e 49%,#000 63%)}
 #wscope::before,#wscope::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%}
 #wscope::before{width:min(54vmin,440px);height:min(54vmin,440px);border:2px solid #ffe0965c;box-shadow:0 0 0 1px #000a,inset 0 0 0 1px #0009,inset 0 0 34px #0008}
 #wscope::after{width:min(52vmin,424px);height:min(52vmin,424px);background:linear-gradient(#fff6,#fff6) center/100% 1px no-repeat,linear-gradient(90deg,#fff6,#fff6) center/1px 100% no-repeat,repeating-linear-gradient(90deg,transparent 0 14px,#fff8 14px 15px) center/100% 9px no-repeat,repeating-linear-gradient(0deg,transparent 0 14px,#fff8 14px 15px) center/9px 100% no-repeat;mask:radial-gradient(circle at 50% 50%,transparent 22px,#000 23px);-webkit-mask:radial-gradient(circle at 50% 50%,transparent 22px,#000 23px)}

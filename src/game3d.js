@@ -36,6 +36,10 @@
     catch (e1) { renderer = new T.WebGLRenderer({ antialias: false }); }
   } catch (e) { document.getElementById('nogl').style.display = 'flex'; return; }
   renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    if (typeof Land !== 'undefined' && Land.onContextRestored) Land.onContextRestored();
+    Post.onContextRestored();
+  }, false);
   let PR = 1;
   $('app').appendChild(renderer.domElement);
   const scene = new T.Scene();
@@ -44,7 +48,7 @@
   camera.position.copy(CAM); camera.lookAt(TGT); camera.updateMatrixWorld();
   World.init(scene);
   Post.init(renderer, scene, camera);
-  let props = null;
+  let props = null, pm = null;
   let walkActive = false;
   function resizeCore() {
     const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight), a = w / h;
@@ -56,6 +60,7 @@
       camera.fov = a >= 1.3 ? 55 : Math.min(85, 55 * Math.pow(1.3 / a, 0.7));
     }
     camera.updateProjectionMatrix(); World.setViewport(renderer.domElement.height);
+    if (pm) pm.uniforms.uScale.value = renderer.domElement.height * 0.9 / 38;
     if (props && props.glow) props.glow.material.uniforms.uScale.value = renderer.domElement.height * 0.65;
   }
   function resize() {
@@ -123,9 +128,9 @@ void main(){
   col=mix(col,uFogCol,1.-exp(-uFogDen*vD));
   gl_FragColor=vec4(col,1.);
 }`;
-  function toon(hex, emis) {
+  function toon(hex, emis, flashU) {
     return finish(new T.ShaderMaterial({
-      uniforms: { uColor: { value: lin(hex) }, uFlash: { value: 0 }, uEmis: { value: emis || 0 }, uSunV: U.uSunV, uSunCol: U.uSunCol, uAmb: U.uAmb, uRimCol: U.uRimCol, uFogCol: U.uFogCol, uFogDen: U.uFogDen },
+      uniforms: { uColor: { value: lin(hex) }, uFlash: flashU || { value: 0 }, uEmis: { value: emis || 0 }, uSunV: U.uSunV, uSunCol: U.uSunCol, uAmb: U.uAmb, uRimCol: U.uRimCol, uFogCol: U.uFogCol, uFogDen: U.uFogDen },
       vertexShader: TV, fragmentShader: TF
     }));
   }
@@ -142,10 +147,22 @@ void main(){
     gold: { body: 0xffc21a, belly: 0xfff0a0, head: 0xffe45a, bill: 0xff7a1a, wing: 0xe0a010, tip: 0xa86a00, spec: 0xffffff, ring: 0xffffff },
     mega: { body: 0x3a1f5c, belly: 0x7a4aa8, head: 0xb01e3a, bill: 0xffd22a, wing: 0x2a1544, tip: 0xff2a4a, spec: 0xff7a9a, ring: 0xffffff }
   };
+  const DPAL_LIN = {};
+  for (const k in DPAL) DPAL_LIN[k] = { body: lin(DPAL[k].body), belly: lin(DPAL[k].belly) };
+  const WHITE_COL = new T.Color(1, 1, 1);
   function makeDuck(color) {
     const P = DPAL[color], g = new T.Group(), body = new T.Group(); g.add(body);
-    const mats = [];
-    const M = (hex, e, noGlow) => { const m = toon(hex, e); if (noGlow) m.userData.noGlow = true; mats.push(m); return m; };
+    const mats = [], matCache = {}, flashU = { value: 0 };
+    const M = (hex, e, noGlow) => {
+      const key = hex + ':' + (e || 0) + ':' + (noGlow ? 1 : 0);
+      let m = matCache[key];
+      if (!m) {
+        m = toon(hex, e, flashU);
+        if (noGlow) m.userData.noGlow = true;
+        matCache[key] = m; mats.push(m);
+      }
+      return m;
+    };
     mesh(SPH, M(P.body), 0, 0, 0, 1.15, 0.62, 0.62, body);
     mesh(SPH, M(P.belly), 0.05, -0.24, 0, 0.88, 0.38, 0.56, body);
     mesh(SPH, M(P.body), 0.7, 0.08, 0, 0.55, 0.5, 0.5, body);
@@ -171,27 +188,31 @@ void main(){
     }
     const d = {
       group: g, body, head, wings, mats, color, radius: 1.35, phase: Math.random() * 6, yaw: 0, roll: 0, spin: 0, t: 0, flash: 0,
-      setFlash(v) { for (const m of mats) m.uniforms.uFlash.value = v; },
+      setFlash(v) { if (flashU.value !== v) flashU.value = v; },
       update(dt, state, vx, vy, vz) {
         this.t += dt;
         const sp = Math.hypot(vx, vy, vz);
         if (state === 'fly' || state === 'away') {
           this.phase += dt * (9 + sp * 0.55);
           const f = Math.sin(this.phase);
-          for (const w of wings) { w.pivot.rotation.x = -w.s * (0.75 * f + 0.1); w.outer.rotation.x = -w.s * (0.45 * Math.sin(this.phase - 1.0)); }
-          body.position.y = Math.sin(this.phase) * 0.07; head.rotation.z = Math.sin(this.phase * 0.5) * 0.05;
+          for (let i = 0; i < wings.length; i++) { const w = wings[i]; w.pivot.rotation.x = -w.s * (0.75 * f + 0.1); w.outer.rotation.x = -w.s * (0.45 * Math.sin(this.phase - 1.0)); }
+          body.position.y = f * 0.07; head.rotation.z = Math.sin(this.phase * 0.5) * 0.05;
           const ty = Math.atan2(-vz, vx); let dy = ty - this.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
           this.yaw += dy * damp(7, dt); this.roll += (clamp(-dy * 1.4, -0.7, 0.7) - this.roll) * damp(6, dt);
           g.rotation.set(this.roll, this.yaw, clamp(Math.atan2(vy, Math.hypot(vx, vz)) * 0.8, -0.8, 0.8), 'YZX');
-          this.spin = 0; g.scale.setScalar(1); this.setFlash(0);
+          this.spin = 0;
+          if (g.scale.x !== 1 || g.scale.y !== 1 || g.scale.z !== 1) g.scale.setScalar(1);
+          if (flashU.value !== 0) flashU.value = 0;
         } else if (state === 'hit') {
-          for (const w of wings) { w.pivot.rotation.x = -w.s * 0.5; w.outer.rotation.x = -w.s * 0.2; }
+          for (let i = 0; i < wings.length; i++) { const w = wings[i]; w.pivot.rotation.x = -w.s * 0.5; w.outer.rotation.x = -w.s * 0.2; }
           const k = 1 + 0.25 * Math.max(0, 1 - this.t * 5);
           g.scale.set(k, 1 / k, k); this.setFlash(Math.max(0, 1 - this.t * 3.2));
           g.rotation.z += dt * 0.5;
         } else if (state === 'fall') {
-          this.spin += dt * 9; this.setFlash(0); g.scale.setScalar(1);
-          for (const w of wings) { w.pivot.rotation.x = w.s * (0.9 + 0.35 * Math.sin(this.t * 14)); w.outer.rotation.x = w.s * 0.4; }
+          this.spin += dt * 9; if (flashU.value !== 0) flashU.value = 0;
+          if (g.scale.x !== 1 || g.scale.y !== 1 || g.scale.z !== 1) g.scale.setScalar(1);
+          const s14 = Math.sin(this.t * 14);
+          for (let i = 0; i < wings.length; i++) { const w = wings[i]; w.pivot.rotation.x = w.s * (0.9 + 0.35 * s14); w.outer.rotation.x = w.s * 0.4; }
           g.rotation.set(this.spin, this.yaw, -1.3, 'YZX');
         }
       }
@@ -271,8 +292,8 @@ void main(){
         this.release();
         colors.forEach((c, i) => {
           const d = getDuck(c); d.group.parent && d.group.parent.remove(d.group);
-          const a = arms[i === 0 ? 0 : 1]; a.hold.add(d.group); d.group.position.set(0, 0.25, 0); d.group.rotation.set(0, 0, -Math.PI / 2);
-          d.group.scale.setScalar(0.62); d.update(0.016, 'fall', 0, -1, 0); d.group.rotation.set(0.3, 0, -Math.PI / 2);
+          const a = arms[i === 0 ? 0 : 1]; a.hold.add(d.group); d.group.position.set(0, 0.25, 0);
+          d.update(0.016, 'fall', 0, -1, 0); d.group.scale.setScalar(0.62); d.group.rotation.set(0.3, 0, -Math.PI / 2);
           for (const w of d.wings) { w.pivot.rotation.x = w.s * 1.1; w.outer.rotation.x = w.s * 0.5; }
           d.held = true; this.held.push(d);
         });
@@ -312,25 +333,29 @@ void main(){
   // ---------- particles ----------
   const MAXP = 700;
   const pg = new T.BufferGeometry(), pPos = new Float32Array(MAXP * 3), pCol = new Float32Array(MAXP * 4), pSize = new Float32Array(MAXP);
-  pg.setAttribute('position', new T.BufferAttribute(pPos, 3)); pg.setAttribute('aCol', new T.BufferAttribute(pCol, 4)); pg.setAttribute('aSize', new T.BufferAttribute(pSize, 1));
-  const pm = new T.ShaderMaterial({
+  const pPosAttr = new T.BufferAttribute(pPos, 3), pColAttr = new T.BufferAttribute(pCol, 4), pSizeAttr = new T.BufferAttribute(pSize, 1);
+  if (T.DynamicDrawUsage !== undefined) { pPosAttr.setUsage(T.DynamicDrawUsage); pColAttr.setUsage(T.DynamicDrawUsage); pSizeAttr.setUsage(T.DynamicDrawUsage); }
+  pg.setAttribute('position', pPosAttr); pg.setAttribute('aCol', pColAttr); pg.setAttribute('aSize', pSizeAttr);
+  pg.setDrawRange(0, 0);
+  pm = new T.ShaderMaterial({
     transparent: true, depthWrite: false,
     vertexShader: `attribute vec4 aCol; attribute float aSize; varying vec4 vC; uniform float uScale;
 void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSize*uScale/max(-mv.z,0.5); gl_Position=projectionMatrix*mv;}`,
     fragmentShader: `varying vec4 vC; void main(){vec2 q=gl_PointCoord-.5; float d=length(q); float a=(1.-smoothstep(.15,.5,d))*vC.a; if(a<0.01)discard; gl_FragColor=vec4(vC.rgb*(1.+(1.-smoothstep(0.,.3,d))*.6),a);}`,
-    uniforms: { uScale: { value: 600 } }
+    uniforms: { uScale: { value: renderer.domElement.height * 0.9 / 38 } }
   });
-  finish(pm); const pts = new T.Points(pg, pm); pts.frustumCulled = false; scene.add(pts);
-  const parts = []; for (let i = 0; i < MAXP; i++) parts.push({ on: false });
-  let pHead = 0, pActive = 0, pDirty = false;
+  finish(pm); const pts = new T.Points(pg, pm); pts.frustumCulled = false; pts.visible = false; scene.add(pts);
+  const parts = []; for (let i = 0; i < MAXP; i++) parts.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1, size: 1, r: 1, g: 1, b: 1, grav: 0, drag: 0, ph: 0 });
+  let pCount = 0, pOver = 0;
   function spawnP(x, y, z, vx, vy, vz, life, size, r, g, b, grav, drag) {
-    const p = parts[pHead]; pHead = (pHead + 1) % MAXP;
-    if (!p.on) pActive++;
-    p.on = true; p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.life = life; p.max = life; p.size = size; p.r = r; p.g = g; p.b = b; p.grav = grav; p.drag = drag; p.ph = Math.random() * 6; pDirty = true;
+    let p;
+    if (pCount < MAXP) { p = parts[pCount++]; }
+    else { p = parts[pOver]; pOver = (pOver + 1) % MAXP; }
+    p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.life = life; p.max = life; p.size = size; p.r = r; p.g = g; p.b = b; p.grav = grav; p.drag = drag; p.ph = Math.random() * 6;
   }
   const FX = {
     feathers(pos, color) {
-      const P = DPAL[color], c = lin(P.body), c2 = lin(P.belly), w = new T.Color(1, 1, 1);
+      const P = DPAL_LIN[color], c = P.body, c2 = P.belly, w = WHITE_COL;
       const cnt = tier === 0 ? 16 : 34;
       for (let i = 0; i < cnt; i++) { const cc = i % 5 === 0 ? w : (i % 2 ? c : c2); const a = Math.random() * 6.283, s = rnd(2, 7); spawnP(pos.x, pos.y, pos.z, Math.cos(a) * s, rnd(1, 6), Math.sin(a) * s * 0.5, rnd(1.2, 2.2), rnd(14, 30), cc.r * 1.6, cc.g * 1.6, cc.b * 1.6, -3.2, 1.6); }
     },
@@ -355,24 +380,33 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       for (let i = 0; i < cnt; i++) { const c = cols[i % 5]; spawnP(ox + rnd(-10, 10), oy + rnd(-2, 5), oz + rnd(-6, 6), rnd(-1.5, 1.5), rnd(-3, 1), rnd(-0.8, 0.8), rnd(3, 5), rnd(14, 24), c[0], c[1], c[2], -3, 0.8); }
     },
     update(dt, t) {
-      pm.uniforms.uScale.value = renderer.domElement.height * 0.9 / 38;
-      if (pActive === 0 && !pDirty) return;
-      let alive = 0;
-      for (let i = 0; i < MAXP; i++) {
+      if (pCount === 0) { if (pts.visible) { pts.visible = false; pg.setDrawRange(0, 0); } return; }
+      let i = 0;
+      while (i < pCount) {
         const p = parts[i];
-        if (!p.on) { pCol[i * 4 + 3] = 0; pSize[i] = 0; continue; }
-        p.life -= dt; if (p.life <= 0) { p.on = false; pCol[i * 4 + 3] = 0; pSize[i] = 0; continue; }
-        alive++;
+        p.life -= dt;
+        if (p.life <= 0) {
+          pCount--;
+          if (i !== pCount) { const tmp = parts[i]; parts[i] = parts[pCount]; parts[pCount] = tmp; }
+          continue;
+        }
         const dr = Math.exp(-p.drag * dt);
         p.vx *= dr; p.vz *= dr; p.vy = p.vy * dr + p.grav * dt;
         p.x += (p.vx + Math.sin(t * 5 + p.ph) * 0.8 * (p.grav < -2 && p.grav > -4 ? 1 : 0)) * dt; p.y += p.vy * dt; p.z += p.vz * dt;
         const k = p.life / p.max;
-        pPos[i * 3] = p.x; pPos[i * 3 + 1] = p.y; pPos[i * 3 + 2] = p.z;
-        pCol[i * 4] = p.r; pCol[i * 4 + 1] = p.g; pCol[i * 4 + 2] = p.b; pCol[i * 4 + 3] = Math.min(1, k * 2.2);
+        const i3 = i * 3, i4 = i * 4;
+        pPos[i3] = p.x; pPos[i3 + 1] = p.y; pPos[i3 + 2] = p.z;
+        pCol[i4] = p.r; pCol[i4 + 1] = p.g; pCol[i4 + 2] = p.b; pCol[i4 + 3] = Math.min(1, k * 2.2);
         pSize[i] = p.size * (0.6 + 0.4 * Math.abs(Math.sin(t * 8 + p.ph)) + (1 - k) * 0.4);
+        i++;
       }
-      pActive = alive; pDirty = alive > 0;
-      pg.attributes.position.needsUpdate = true; pg.attributes.aCol.needsUpdate = true; pg.attributes.aSize.needsUpdate = true;
+      pts.visible = pCount > 0;
+      pg.setDrawRange(0, pCount);
+      if (pCount > 0) {
+        pPosAttr.updateRange.offset = 0; pPosAttr.updateRange.count = pCount * 3; pPosAttr.needsUpdate = true;
+        pColAttr.updateRange.offset = 0; pColAttr.updateRange.count = pCount * 4; pColAttr.needsUpdate = true;
+        pSizeAttr.updateRange.offset = 0; pSizeAttr.updateRange.count = pCount; pSizeAttr.needsUpdate = true;
+      }
     }
   };
 
@@ -385,8 +419,10 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   const pad6 = (n) => String(Math.max(0, Math.floor(n))).padStart(6, '0');
   let bannerTimer = 0;
   function banner(lines, secs) {
+    const dur = secs || 2.2;
     el.banner.innerHTML = lines.map(l => `<div class="bl s${l.s || 1}" style="--c1:${l.c1 || '#fff'};--c2:${l.c2 || '#9cf'}">${l.t}</div>`).join('');
-    el.banner.classList.remove('show'); void el.banner.offsetWidth; el.banner.classList.add('show'); bannerTimer = secs || 2.2;
+    el.banner.style.animationDuration = dur + 's';
+    el.banner.classList.remove('show'); void el.banner.offsetWidth; el.banner.classList.add('show'); bannerTimer = dur;
   }
   const _popV = new T.Vector3();
   function popup(worldPos, text, color) {
@@ -456,10 +492,11 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     dog.setPose(hits === 0 ? 'laugh' : (hits === 1 ? 'one' : 'two')); if (hits) dog.hold(cols);
     dog.group.position.set(hits ? clamp(lx * 0.72, -8, 8) : 0, -2.8, -6); dog.group.rotation.y = 0; dog.group.scale.setScalar(1); syncHud();
   }
+  const countHits = () => { let c = 0; for (let i = 0; i < G.results.length; i++) if (G.results[i] === 'hit') c++; return c; };
   function endRound() {
     const needed = Math.min(9, 6 + Math.floor((G.round - 1) / 3));
-    if (G.demo && G.results.filter(r => r === 'hit').length < needed) { G.results.fill('hit'); }
-    const hits = G.results.filter(r => r === 'hit').length;
+    if (G.demo && countHits() < needed) { G.results.fill('hit'); }
+    const hits = countHits();
     G.mode = 'roundend'; G.t = 0; dog.setPose('hidden'); G.roundHits = hits; G.needed = needed;
     if (G.demo || hits >= needed) {
       G.pass = true; G.perfect = hits === 10;
@@ -467,7 +504,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       else { Sfx.play('roundClear'); banner([{ t: 'ROUND CLEAR', s: 3, c1: '#eaffd0', c2: '#4dff7a' }, { t: hits + ' / 10', s: 2 }], 2.4); }
       if (typeof Music !== 'undefined') Music.duck(2.5, 0.2);
     } else {
-      G.pass = false; Sfx.play('gameOver'); if (typeof Music !== 'undefined') Music.play('gameover');
+      G.pass = false; G.slowFor = 0; G.tsT = 1; G.ts = 1; Post.slowmo(0);
+      Sfx.play('gameOver'); if (typeof Music !== 'undefined') Music.play('gameover');
       saveHi();
       $('ov-info').innerHTML = `NEED ${needed} &mdash; GOT ${hits}<br>SCORE ${pad6(G.score)}${G.newHi ? '<br><b>NEW HIGH SCORE!</b>' : ''}`;
       el.over.classList.add('show');
@@ -478,7 +516,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     el.round.textContent = 'ROUND ' + G.round; el.hi.textContent = 'HI ' + pad6(G.hi);
     if (el.need) {
       const needed = Math.min(9, 6 + Math.floor((G.round - 1) / 3));
-      const got = G.results.filter(r => r === 'hit').length;
+      const got = countHits();
       el.need.textContent = (G.mode === 'title' || G.mode === 'walk') ? '' : ('NEED ' + got + '/' + needed);
     }
     const res = G.results.slice();
@@ -492,7 +530,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   // ---------- input ----------
   function setMouse(e) {
     G.mouse.px = e.clientX; G.mouse.py = e.clientY; G.mouse.x = (e.clientX / Math.max(1, innerWidth)) * 2 - 1; G.mouse.y = -(e.clientY / Math.max(1, innerHeight)) * 2 + 1;
-    el.cross.style.transform = `translate3d(${e.clientX}px,${e.clientY}px,0)`;
+    if (G.mode !== 'walk') el.cross.style.transform = `translate3d(${e.clientX}px,${e.clientY}px,0)`;
   }
   function shoot() {
     const w = G.wave; if (!w || w.flyaway || G.paused) return;
@@ -532,7 +570,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   window.addEventListener('pointerdown', (e) => {
     const im = $('infomodal');
     if (im.classList.contains('show')) {
-      if (!(e.target.closest && e.target.closest('#infomodal,#info'))) { im.classList.remove('show'); syncCross(); }
+      if (!(e.target.closest && e.target.closest('#infomodal,#info'))) { im.classList.remove('show'); syncCross(); e.stopImmediatePropagation(); }
       return;
     }
     if (G.mode === 'walk') {
@@ -591,6 +629,12 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     }
     syncCross();
   }
+  function restartClassic() {
+    G.demo = false; G.themeForce = -1; document.body.classList.remove('demo'); demoTag.classList.remove('show');
+    if (G.wave) { for (const d of G.wave.ducks) freeDuck(d.duck); G.wave = null; }
+    dog.release(); dog.setPose('hidden'); el.over.classList.remove('show'); bannerTimer = 0; el.banner.classList.remove('show');
+    startGame();
+  }
   function toMenu() { setPause(false, true); if (W.on) exitWalk(); else exitDemo(); }
   pmenu.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -601,7 +645,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     else if (a === 'quality') { cycleQuality(); refreshPM(); }
     else if (a === 'controls') $('pctl').classList.toggle('show');
     else if (a === 'shop') { setPause(false, true); setShop(true); }
-    else if (a === 'restart') { if (W.on) { setPause(false); resetRun(); } else { setPause(false, true); exitDemo(); startGame(); } }
+    else if (a === 'restart') { if (W.on) { resetRun(); setPause(false); } else { setPause(false, true); restartClassic(); } }
     else if (a === 'menu') toMenu();
   });
   pbtn.addEventListener('click', (e) => { e.stopPropagation(); if (G.mode !== 'title') setPause(!G.paused); pbtn.blur(); });
@@ -625,9 +669,13 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (e.repeat && (k === 'm' || k === 'q' || k === 't' || k === 'p' || k === 'd' || k === 'w')) return;
     if (k === 'm') toggleMute();
     else if (k === 'q') { cycleQuality(); if (G.paused) refreshPM(); }
-    else if (k === 't' && !W.on) { G.themeForce = (G.themeForce + 1) % 6; if (G.mode !== 'title' && typeof Music !== 'undefined') Music.play('game', { theme: G.themeForce }); }
-    else if (k === 'd' && G.mode === 'title') startDemo();
-    else if (k === 'w' && G.mode === 'title') enterWalk();
+    else if (k === 't' && !W.on) {
+      const curT = G.themeForce >= 0 ? G.themeForce : (G.mode === 'title' ? Math.floor(G.clock / 10) % 6 : roundTheme(G.round));
+      G.themeForce = (curT + 1) % 6;
+      if (G.mode !== 'title' && !(G.mode === 'roundend' && !G.pass) && typeof Music !== 'undefined') Music.play('game', { theme: G.themeForce });
+    }
+    else if (k === 'd' && G.mode === 'title') { e.stopImmediatePropagation(); startDemo(); }
+    else if (k === 'w' && G.mode === 'title') { e.stopImmediatePropagation(); enterWalk(); }
     else if (k === 'p' && G.mode !== 'title' && !W.shop && !W.end && !(G.mode === 'roundend' && !G.pass)) setPause(!G.paused);
     else if ((k === ' ' || k === 'enter') && (G.mode === 'title' || (G.mode === 'roundend' && !G.pass && G.t > 1.2))) {
       const ae = document.activeElement;
@@ -639,8 +687,9 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (document.hidden) {
       if (G.mode !== 'title' && !G.paused && !(G.mode === 'roundend' && !G.pass) && !W.end) setPause(true);
       else if (typeof Music !== 'undefined') Music.pause();
-    } else if (!G.paused && typeof Music !== 'undefined') {
-      Music.resume();
+    } else {
+      last = performance.now();
+      if (!G.paused && typeof Music !== 'undefined') Music.resume();
     }
   });
 
@@ -719,14 +768,14 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     ammo: 3, reload: 0, reloadDur: 1.15, autoReloadT: 0, score: 0, bag: 0, ducks: [], spawnT: 0, themeI: 0, themeT: 0, locked: false, noLock: false, lockFails: 0, kick: 0, quackT: 3,
     keys: {}, stick: { x: 0, y: 0, id: -1, ox: 0, oy: 0 }, look: { id: -1, lx: 0, ly: 0, moved: 0 }, fetch: null, hintT: 0,
     shop: false, combo: 0, comboT: 0, callT: 0, callCD: 0, sniffT: 0, sniffCD: 0, goldT: 55, boss: null, bossDone: false, bossT: 4, contracts: [], cap: false,
-    tut: 0, tutAcc: 0, tutT: 0, lyaw: 0, lpit: 0, run: true, end: false, qmet: 0, pbag: 0, quota: 2, coins0: 0, coinsEarned: 0, prevYaw: 0, prevPitch: 0, coyote: 0, jumpBuf: 0
+    tut: 0, tutAcc: 0, tutT: 0, lyaw: 0, lpit: 0, run: true, end: false, qmet: 0, pbag: 0, quota: 2, coins0: 0, coinsEarned: 0, prevYaw: 0, prevPitch: 0, coyote: 0, jumpBuf: 0, sprinting: false
   };
   const wel = { score: $('wscore'), bag: $('wbag'), coins: $('wcoins'), clock: $('wclock'), ammo: $('wammo'), prompt: $('wprompt'), lock: $('wlock'), scope: $('wscope'), mini: $('mini'), mini2: $('mini2'), stick: $('tstick'), con: $('wcon'), ab: $('wab'), combo: $('wcombo'), boss: $('wboss'), bossfill: $('wbossfill'), marks: $('wmarks'), rank: $('wrank'), quota: $('wquota'), end: $('wend'), obj: $('wobj'), way: $('wway'), tstat: $('t-wb'), shop: $('shop'), cross: $('wcross'), zoomb: $('wzoomb'), callb: $('wcallb'), sniffb: $('wsniffb') };
   const AMMO_BULS = [];
   for (let i = 0; i < 6; i++) { const b = document.createElement('i'); b.className = 'bul'; wel.ammo.insertBefore(b, wel.ammo.firstChild); AMMO_BULS.push(b); }
   const MARKS = []; for (let i = 0; i < 16; i++) { const m = document.createElement('div'); m.className = 'mk'; wel.marks.appendChild(m); MARKS.push(m); }
   const mctx = wel.mini2.getContext('2d');
-  let miniDrawn = false, miniT = 0, lastClockTxt = '', lastQuotaTxt = '';
+  let miniDrawn = false, miniT = 0, lastClockTxt = '', lastQuotaTxt = '', lastQuotaVis = null, lastQuotaOk = null, lastRp = '', lastScopeOp = '', lastScopeVis = false, hintShown = false, lastMarkCount = 0;
   const wRay = new T.Raycaster(), wV = new T.Vector3(), wV2 = new T.Vector3(), wC = new T.Vector2(0, 0), wSph = new T.Sphere();
   const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
   const wGround = (x, z) => Land.surfaceAt(x, z);
@@ -748,7 +797,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     for (let i = 0; i < AMMO_BULS.length; i++) { const e = AMMO_BULS[i]; e.style.display = i < c ? '' : 'none'; e.className = 'bul' + (i < W.ammo ? '' : ' spent'); }
     wel.ammo.classList.toggle('rl', W.reload > 0);
     const pct = W.reload > 0 ? clamp((1 - W.reload / Math.max(0.05, W.reloadDur)) * 100, 0, 100) : 0;
-    wel.ammo.style.setProperty('--rp', pct.toFixed(1) + '%');
+    const rp = pct.toFixed(1) + '%';
+    if (rp !== lastRp) { lastRp = rp; wel.ammo.style.setProperty('--rp', rp); }
   }
   function shopBadge() {
     const tile = wel.ab && wel.ab.children[2];
@@ -769,15 +819,16 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     W.combo = 0; W.comboT = 0; W.ammo = capAmmo(); W.reload = 0; W.reloadDur = reloadTime(); W.autoReloadT = 0; W.end = false;
     W.callT = 0; W.callCD = 0; W.sniffT = 0; W.sniffCD = 0; W.goldT = 50; W.bossDone = false; W.bossT = 4; W.fetch = null; wd.carry = null;
     W.x = Land.SPAWN.x; W.z = Land.SPAWN.z; W.fy = wGround(W.x, W.z); W.vx = W.vz = W.vy = 0; W.yaw = -0.17; W.pitch = 0.05; W.prevYaw = W.yaw; W.prevPitch = W.pitch; W.ground = true;
-    W.zoom = 0; W.zoomHeld = false; W.zoomKey = false; W.zoomMouse = false; W.zoomTouch = false; wel.scope.style.opacity = '0';
+    W.zoom = 0; W.zoomHeld = false; W.zoomKey = false; W.zoomMouse = false; W.zoomTouch = false; W.sprinting = false;
+    wel.scope.style.opacity = '0'; wel.scope.style.visibility = 'hidden'; lastScopeOp = '0'; lastScopeVis = false;
     if (wel.zoomb) wel.zoomb.classList.remove('on');
     G.slowFor = 0; G.tsT = 1; G.ts = 1; Post.slowmo(0);
     wel.end.classList.remove('show'); wel.boss.classList.remove('show'); wel.combo.classList.remove('pop'); wel.combo.textContent = '';
-    for (const m of MARKS) m.style.display = 'none';
+    for (let i = 0; i < MARKS.length; i++) { MARKS[i].style.display = 'none'; MARKS[i]._vis = false; } lastMarkCount = 0;
     wInitDucks(); wd.x = W.x + 3; wd.z = W.z + 3; wd.yaw = 0; dog.release(); dog.setPose('walk'); dog.group.scale.setScalar(0.62);
     if (typeof Weapon !== 'undefined') { Weapon.reset(); Weapon.setUpgrades(save.up); }
     if (typeof Music !== 'undefined') { Music.setTempoScale(1); Music.play('game', { theme: SEQ[0] }); }
-    lastClockTxt = ''; lastQuotaTxt = ''; miniT = 1;
+    lastClockTxt = ''; lastQuotaTxt = ''; lastQuotaVis = null; lastQuotaOk = null; miniT = 1;
     wScoreHud(); wAmmoHud(); abHud();
   }
   function endPhase() {
@@ -789,7 +840,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (typeof Music !== 'undefined') Music.play('game', { theme: SEQ[W.themeI] });
   }
   function endRun() {
-    W.end = true; W.autoReloadT = 0; zoomOff(); W.zoom = 0; wel.scope.style.opacity = '0';
+    W.end = true; W.autoReloadT = 0; zoomOff(); W.zoom = 0; wel.scope.style.opacity = '0'; wel.scope.style.visibility = 'hidden'; lastScopeOp = '0'; lastScopeVis = false;
     if (W.shop) { W.shop = false; wel.shop.classList.remove('show'); }
     try { document.exitPointerLock(); } catch (e) { } wel.lock.classList.remove('show');
     const g = GRADE[W.qmet], nb = W.score > save.bestRun; if (nb) save.bestRun = W.score; save.runs++;
@@ -845,18 +896,27 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   }
   // ---- abilities HUD ----
   let lastAbC = '', lastAbS = '', lastSpr = false;
-  const abEmC = wel.ab.children[0] && wel.ab.children[0].querySelector('em');
-  const abEmS = wel.ab.children[1] && wel.ab.children[1].querySelector('em');
+  let lastFillC = '', lastFillS = '', lastRdyC = null, lastActC = null, lastRdyS = null, lastActS = null, lastCallOp = '', lastSniffOp = '';
+  const abTileC = wel.ab.children[0], abTileS = wel.ab.children[1];
+  const abEmC = abTileC && abTileC.querySelector('em');
+  const abEmS = abTileS && abTileS.querySelector('em');
   function abHud() {
     const c = W.callCD > 0 ? 1 - W.callCD / callCool() : 1, s = W.sniffCD > 0 ? 1 - W.sniffCD / 18 : 1;
-    wel.ab.children[0].style.setProperty('--fill', (clamp(c, 0, 1) * 100).toFixed(0) + '%'); wel.ab.children[0].classList.toggle('rdy', c >= 1); wel.ab.children[0].classList.toggle('act', W.callT > 0);
-    wel.ab.children[1].style.setProperty('--fill', (clamp(s, 0, 1) * 100).toFixed(0) + '%'); wel.ab.children[1].classList.toggle('rdy', s >= 1); wel.ab.children[1].classList.toggle('act', W.sniffT > 0);
+    const fc = (clamp(c, 0, 1) * 100).toFixed(0) + '%', fs = (clamp(s, 0, 1) * 100).toFixed(0) + '%';
+    const rc = c >= 1, ac = W.callT > 0, rs = s >= 1, as = W.sniffT > 0;
+    if (fc !== lastFillC) { lastFillC = fc; abTileC.style.setProperty('--fill', fc); }
+    if (rc !== lastRdyC) { lastRdyC = rc; abTileC.classList.toggle('rdy', rc); }
+    if (ac !== lastActC) { lastActC = ac; abTileC.classList.toggle('act', ac); }
+    if (fs !== lastFillS) { lastFillS = fs; abTileS.style.setProperty('--fill', fs); }
+    if (rs !== lastRdyS) { lastRdyS = rs; abTileS.classList.toggle('rdy', rs); }
+    if (as !== lastActS) { lastActS = as; abTileS.classList.toggle('act', as); }
     const tc = W.callT > 0 ? Math.ceil(W.callT) + 's' : (W.callCD > 0 ? Math.ceil(W.callCD) + 's' : '');
     const ts = W.sniffT > 0 ? Math.ceil(W.sniffT) + 's' : (W.sniffCD > 0 ? Math.ceil(W.sniffCD) + 's' : '');
     if (abEmC && tc !== lastAbC) { lastAbC = tc; abEmC.textContent = tc; }
     if (abEmS && ts !== lastAbS) { lastAbS = ts; abEmS.textContent = ts; }
-    if (wel.callb) wel.callb.style.opacity = c >= 1 ? '1' : '0.45';
-    if (wel.sniffb) wel.sniffb.style.opacity = s >= 1 ? '1' : '0.45';
+    const co = rc ? '1' : '0.45', so = rs ? '1' : '0.45';
+    if (wel.callb && co !== lastCallOp) { lastCallOp = co; wel.callb.style.opacity = co; }
+    if (wel.sniffb && so !== lastSniffOp) { lastSniffOp = so; wel.sniffb.style.opacity = so; }
   }
   wel.ab.addEventListener('pointerdown', (e) => {
     const t = e.target.closest('[data-ab]'); if (!t) return;
@@ -881,18 +941,29 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   function updateMarks() {
     let n = 0;
     if (W.sniffT > 0 || W.gold || W.boss) {
-      for (const d of W.ducks) {
+      const iw = innerWidth, ih = innerHeight;
+      for (let i = 0; i < W.ducks.length; i++) {
+        const d = W.ducks[i];
         if (d.state !== 'fly' || n >= MARKS.length) continue;
         if (W.sniffT <= 0 && !d.gold && !d.boss) continue;
         wV2.set(d.x, d.y, d.z).project(camera);
         const behind = wV2.z > 1;
         const edge = behind || Math.abs(wV2.x) > 0.93 || Math.abs(wV2.y) > 0.9;
         const [sx, sy] = pinEdge(wV2.x, wV2.y, behind, 0.92, 0.86);
-        const m = MARKS[n++]; m.style.display = 'block'; m.style.transform = `translate(${(sx * 0.5 + 0.5) * innerWidth}px,${(-sy * 0.5 + 0.5) * innerHeight}px)`;
-        m.className = 'mk' + (d.gold ? ' gold' : (d.boss ? ' boss' : '')) + (edge ? ' edge' : ''); m.textContent = Math.round(Math.hypot(d.x - W.x, d.y - W.fy, d.z - W.z)) + 'm';
+        const m = MARKS[n++];
+        if (!m._vis) { m.style.display = 'block'; m._vis = true; }
+        m.style.transform = `translate3d(${((sx * 0.5 + 0.5) * iw).toFixed(1)}px,${((-sy * 0.5 + 0.5) * ih).toFixed(1)}px,0)`;
+        const cls = 'mk' + (d.gold ? ' gold' : (d.boss ? ' boss' : '')) + (edge ? ' edge' : '');
+        if (m._cls !== cls) { m._cls = cls; m.className = cls; }
+        const txt = Math.round(Math.hypot(d.x - W.x, d.y - W.fy, d.z - W.z)) + 'm';
+        if (m._txt !== txt) { m._txt = txt; m.textContent = txt; }
       }
     }
-    for (let i = n; i < MARKS.length; i++) MARKS[i].style.display = 'none';
+    for (let i = n; i < lastMarkCount; i++) {
+      const m = MARKS[i];
+      if (m._vis) { m.style.display = 'none'; m._vis = false; }
+    }
+    lastMarkCount = n;
   }
   // ---- shop ----
   function shopRender() {
@@ -914,7 +985,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (on && (!W.on || W.end)) return;
     W.shop = on; wel.shop.classList.toggle('show', on);
     if (on) {
-      zoomOff(); W.zoom = 0; wel.scope.style.opacity = '0';
+      zoomOff(); W.zoom = 0; wel.scope.style.opacity = '0'; wel.scope.style.visibility = 'hidden'; lastScopeOp = '0'; lastScopeVis = false;
       shopRender(); try { document.exitPointerLock(); } catch (e) { } wel.lock.classList.remove('show');
     } else if (W.on && !IS_TOUCH && !W.noLock && !G.paused && !W.end) {
       wel.lock.classList.add('show'); lockPointer(false);
@@ -942,10 +1013,13 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       else {
         wV2.set(px, P.y + 2.2, pz).project(camera);
         const [sx, sy] = pinEdge(wV2.x, wV2.y, wV2.z > 1, 0.9, 0.82);
-        const w = wel.way; w.style.display = 'block';
-        w.style.transform = `translate(${(sx * 0.5 + 0.5) * innerWidth}px,${(-sy * 0.5 + 0.5) * innerHeight}px)`; w.textContent = Math.round(Math.hypot(W.x - px, W.z - pz)) + 'm';
+        const w = wel.way;
+        if (!w._vis) { w.style.display = 'block'; w._vis = true; }
+        w.style.transform = `translate3d(${((sx * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((-sy * 0.5 + 0.5) * innerHeight).toFixed(1)}px,0)`;
+        const txt = Math.round(Math.hypot(W.x - px, W.z - pz)) + 'm';
+        if (w._txt !== txt) { w._txt = txt; w.textContent = txt; }
       }
-      if (W.tut !== 1) wel.way.style.display = 'none';
+      if (W.tut !== 1 && wel.way._vis) { wel.way.style.display = 'none'; wel.way._vis = false; }
     }
     else if (W.tut === 2 && W.tutT > 45) tutSet(3);
     else if (W.tut === 3 && W.tutT > 9) tutSet(4);
@@ -1026,10 +1100,12 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     const color = kind === 'gold' ? 'gold' : kind === 'boss' ? 'mega' : ['black', 'black', 'blue', 'blue', 'red'][(Math.random() * 5) | 0], duck = getDuck(color);
     let x, z;
     const ang = Math.random() * 6.283;
-    if (kind === 'boss') { x = clamp(W.x + Math.cos(ang) * 42, -135, 135); z = clamp(W.z + Math.sin(ang) * 42, -135, 135); }
-    else if (far) { x = W.x + Math.cos(ang) * 95; z = W.z + Math.sin(ang) * 95; }
-    else { x = Land.lakes[0].x + rnd(-45, 45); z = Land.lakes[0].z + rnd(-45, 45); }
-    x = clamp(x, -118, 118); z = clamp(z, -118, 118);
+    if (kind === 'boss') { x = clamp(W.x + Math.cos(ang) * 42, -132, 132); z = clamp(W.z + Math.sin(ang) * 42, -132, 132); }
+    else {
+      if (far) { x = W.x + Math.cos(ang) * 95; z = W.z + Math.sin(ang) * 95; }
+      else { x = Land.lakes[0].x + rnd(-45, 45); z = Land.lakes[0].z + rnd(-45, 45); }
+      x = clamp(x, -118, 118); z = clamp(z, -118, 118);
+    }
     const spd = (W.run ? 1 + 0.05 * W.themeI : 1) * (kind === 'gold' ? rnd(14, 17) : kind === 'boss' ? 6 : color === 'red' ? rnd(10, 13) : color === 'blue' ? rnd(8, 10.5) : rnd(6.2, 8.2));
     const d = { duck, color, kind, gold: kind === 'gold', boss: kind === 'boss', state: 'fly', x, z, y: wGround(x, z) + rnd(14, 26), hd: Math.random() * 6.283, spd, alt: rnd(11, 30), altT: rnd(3, 7), turn: 0, turnT: 0, jinkT: rnd(1, 2.5), vx: 0, vy: 0, vz: 0, t: 0, downT: 0, hp: kind === 'boss' ? 6 : 1, life: kind === 'gold' ? 55 : Infinity, flashT: 0, wrap: null, A: ang };
     if (kind === 'boss') { d.wrap = new T.Group(); duck.group.parent && duck.group.parent.remove(duck.group); d.wrap.add(duck.group); d.wrap.scale.setScalar(3.1); scene.add(d.wrap); }
@@ -1051,7 +1127,6 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (W.ammo <= 0) { wReload(); Sfx.play('empty'); return; }
     W.ammo--; W.autoReloadT = 0; Sfx.play('shot'); W.kick = 1; Post.punch(0.45);
     if (typeof Weapon !== 'undefined') Weapon.onShoot({ heavy: true });
-    wel.cross.classList.remove('rec'); void wel.cross.offsetWidth; wel.cross.classList.add('rec');
     wAmmoHud();
     camera.updateMatrixWorld(); wRay.setFromCamera(wC, camera);
     let best = null, bd = 1e9;
@@ -1064,7 +1139,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       const d = best; wV.set(d.x, d.y, d.z);
       if (d.boss && --d.hp > 0) {
         d.flashT = 0.4; if (W.comboT > 0) W.comboT = Math.max(W.comboT, 4);
-        FX.feathers(wV, 'mega'); FX.sparks(wV, 24); Sfx.play('bossHit'); Post.punch(1); Post.shock(wV); hitMarker(false); W.score += 1500; wScoreHud();
+        FX.feathers(wV, 'mega'); FX.sparks(wV, 24); Sfx.play('bossHit'); Post.punch(1); Post.shock(wV); hitMarker(false);
+        W.score += 1500; if (W.score > save.best) { save.best = W.score; persist(); } wScoreHud();
         tmpV2.set(d.x, d.y + 3, d.z); popup(tmpV2, 'HIT! ' + d.hp + ' left', '#ff8aa0'); wel.bossfill.style.width = (d.hp / 6 * 100) + '%';
       } else {
         W.comboT > 0 ? W.combo++ : W.combo = 1; W.comboT = 6; const mult = Math.min(5, W.combo);
@@ -1076,13 +1152,16 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
         tmpV2.set(d.x, d.y + 1.4, d.z); popup(tmpV2, '+' + pts + (mult > 1 ? ' x' + mult : '') + ' \u00b7 ' + Math.round(bd) + 'm', d.gold ? '#ffe14a' : (d.color === 'red' ? '#ff9a7a' : (d.color === 'blue' ? '#8fc4ff' : '#ffe27a')));
         G.slowFor = d.boss ? 0.9 : 0.3; G.tsT = d.boss ? 0.25 : 0.35; G.ts = G.tsT; Post.slowmo(1);
         if (d.boss) { W.bossDone = true; wel.boss.classList.remove('show'); wToast([{ t: 'THUNDER MALLARD', s: 3, c1: '#fff3a0', c2: '#ff9a1f' }, { t: 'DOWN!  +' + pts, s: 2, c1: '#fff', c2: '#7dffb0' }], 3.4); FX.confetti(wV); ach('boss', 'Storm Breaker'); }
-        else if (!W.fetch) W.fetch = { d, stage: 'wait' };
+        else if (!W.fetch) W.fetch = { d, stage: 'wait', t: 0 };
         if (d.gold) { wToast([{ t: 'GOLDEN DUCK!', s: 3, c1: '#fff7b8', c2: '#ffc233' }], 2.4); ach('gold', 'Golden Touch'); }
         if (save.bagged === 1) ach('first', 'First Blood'); if (save.bagged >= 25) ach('b25', 'Twenty-Five Down'); if (bd >= 80) ach('far', 'Eagle Eye'); if (W.combo >= 5) ach('combo', 'On Fire');
         contractEvent({ type: 'hit', d, dist: bd }); wScoreHud(); if (W.tut === 2) tutSet(3); W.pbag += (d.boss || d.gold) ? 3 : 1; addXp(Math.round(pts / 25)); if (save.bagged >= 100) ach('b100');
         if (W.combo >= 2) { wel.combo.textContent = 'x' + Math.min(5, W.combo) + ' COMBO'; wel.combo.classList.remove('pop'); void wel.combo.offsetWidth; wel.combo.classList.add('pop'); }
       }
-    } else { wRay.ray.at(40, tmpV2); FX.sparks(tmpV2, 5); W.comboT = Math.min(W.comboT, 1.2); }
+    } else {
+      wel.cross.classList.remove('rec'); void wel.cross.offsetWidth; wel.cross.classList.add('rec');
+      wRay.ray.at(40, tmpV2); FX.sparks(tmpV2, 5); W.comboT = Math.min(W.comboT, 1.2);
+    }
     if (W.ammo === 0) W.autoReloadT = 0.25;
   }
   const wd = { x: 0, z: 0, yaw: 0, carry: null };
@@ -1096,22 +1175,33 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
         const dd = Math.hypot(d.x - wd.x, d.z - wd.z);
         if (dd < bd) { bd = dd; best = d; }
       }
-      if (best) W.fetch = { d: best, stage: best.state === 'down' ? 'go' : 'wait' };
+      if (best) W.fetch = { d: best, stage: best.state === 'down' ? 'go' : 'wait', t: 0 };
     }
     const F = W.fetch, mul = dogMul();
-    if (F && !wd.carry && F.stage === 'wait' && F.d.state === 'down') F.stage = 'go';
     if (F) {
-      if (F.stage === 'go') { tx = F.d.x; tz = F.d.z; run = true; if (Math.hypot(wd.x - tx, wd.z - tz) < 1.3) { F.stage = 'back'; wd.carry = F.d; F.d.state = 'carried'; const dg = F.d.duck.group; dg.parent && dg.parent.remove(dg); g.add(dg); dg.position.set(0.95, 1.45, 0); dg.rotation.set(0, 0, -Math.PI / 2); dg.scale.setScalar(0.9); F.d.duck.update(0.016, 'fall', 0, -1, 0); dg.rotation.set(0.3, 0, -Math.PI / 2); Sfx.play('bark'); } }
-      else if (F.stage === 'back') { tx = W.x; tz = W.z; run = true; if (Math.hypot(wd.x - W.x, wd.z - W.z) < 2.6) { const c = F.d; g.remove(c.duck.group); scene.add(c.duck.group); wd.carry = null; W.fetch = null; const gold = c.gold; wRemove(c); const rw = gold ? 40 : 5; save.coins += rw; W.coinsEarned += rw; if (++save.fetched >= 5) ach('fetch'); persist(); W.score += 300; wScoreHud(); Sfx.play('coin'); wV.set(wd.x, wGround(wd.x, wd.z) + 1.8, wd.z); popup(wV, 'FETCHED! +300', '#9dffb0'); FX.stars(wV); } }
+      F.t = (F.t || 0) + dt;
+      if (!wd.carry && F.stage === 'wait' && F.d.state === 'down') { F.stage = 'go'; F.t = 0; }
+      if ((F.stage === 'wait' && F.t > 10) || (F.stage === 'go' && F.t > 25)) { W.fetch = null; }
+    }
+    if (W.fetch) {
+      const f = W.fetch;
+      if (f.stage === 'go') { tx = f.d.x; tz = f.d.z; run = true; if (Math.hypot(wd.x - tx, wd.z - tz) < 1.3) { f.stage = 'back'; f.t = 0; wd.carry = f.d; f.d.state = 'carried'; const dg = f.d.duck.group; dg.parent && dg.parent.remove(dg); g.add(dg); dg.position.set(0.95, 1.45, 0); f.d.duck.update(0.016, 'fall', 0, -1, 0); dg.scale.setScalar(0.9); dg.rotation.set(0.3, 0, -Math.PI / 2); Sfx.play('bark'); } }
+      else if (f.stage === 'back') { tx = W.x; tz = W.z; run = true; if (Math.hypot(wd.x - W.x, wd.z - W.z) < 2.6) { const c = f.d; g.remove(c.duck.group); scene.add(c.duck.group); wd.carry = null; W.fetch = null; const gold = c.gold; wRemove(c); const rw = gold ? 40 : 5; save.coins += rw; W.coinsEarned += rw; if (++save.fetched >= 5) ach('fetch'); W.score += 300; if (W.score > save.best) save.best = W.score; persist(); wScoreHud(); Sfx.play('coin'); wV.set(wd.x, wGround(wd.x, wd.z) + 1.8, wd.z); popup(wV, 'FETCHED! +300', '#9dffb0'); FX.stars(wV); } }
     }
     const dx = tx - wd.x, dz = tz - wd.z, dist = Math.hypot(dx, dz);
     if (run) sp = dist > 0.6 ? 10.5 * mul : 0; else if (dist > 4.2) sp = Math.min(9.5 * mul, 3 + dist * 0.9); else if (dist > 2.6) sp = 3.2; else sp = 0;
     if (sp > 0) {
       const ny = Math.atan2(-dz, dx); wd.yaw += angDiff(ny, wd.yaw) * Math.min(1, dt * 9); const m = Math.min(dist, sp * dt);
       let nx = wd.x + dx / dist * m, nz = wd.z + dz / dist * m;
-      const C = Land.CAB;
-      if (Math.abs(nx - C.x) < C.w / 2 + 0.8 && Math.abs(nz - C.z) < C.d / 2 + 0.8) {
-        if (Math.abs(wd.x - C.x) >= C.w / 2 + 0.6) nx = wd.x; else nz = wd.z;
+      const C = Land.CAB, hw = C.w / 2 + 0.8, hd = C.d / 2 + 0.8;
+      if (Math.abs(nx - C.x) < hw && Math.abs(nz - C.z) < hd) {
+        if (Math.abs(wd.x - C.x) >= hw - 0.2) {
+          nx = wd.x;
+          if (Math.abs(nz - wd.z) < m * 0.25) nz = wd.z + (wd.z >= C.z ? 1 : -1) * m;
+        } else {
+          nz = wd.z;
+          if (Math.abs(nx - wd.x) < m * 0.25) nx = wd.x + (wd.x >= C.x ? 1 : -1) * m;
+        }
       }
       wd.x = nx; wd.z = nz; dog.setPoseOnce('walk'); dog.update(dt * (sp / 5));
     } else { dog.setPoseOnce('alert'); dog.update(dt); const tw = Math.atan2(-(W.z - wd.z), W.x - wd.x); wd.yaw += angDiff(tw, wd.yaw) * Math.min(1, dt * 4); }
@@ -1128,7 +1218,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       const d = W.ducks[i]; d.t += dt;
       if (d.state === 'fly') {
         if (d.boss) {
-          d.A += dt * 5.5 / 42; const R = 42, px = clamp(W.x + Math.cos(d.A) * R, -142, 142), pz = clamp(W.z + Math.sin(d.A) * R, -142, 142), py = Land.heightAt(px, pz) + 32 + Math.sin(d.t * 0.7) * 3;
+          d.A += dt * 5.5 / 42; const R = 42, px = clamp(W.x + Math.cos(d.A) * R, -132, 132), pz = clamp(W.z + Math.sin(d.A) * R, -132, 132), py = Land.heightAt(px, pz) + 32 + Math.sin(d.t * 0.7) * 3;
           d.vx = dt > 1e-4 ? (px - d.x) / dt : -Math.sin(d.A) * 5.5; d.vz = dt > 1e-4 ? (pz - d.z) / dt : Math.cos(d.A) * 5.5; d.vy = 0;
           if (!isFinite(d.vx) || d.t < dt * 2) { d.vx = -Math.sin(d.A) * 5.5; d.vz = Math.cos(d.A) * 5.5; }
           d.x = px; d.y = py; d.z = pz;
@@ -1154,15 +1244,15 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
         if (d.flashT > 0) { d.flashT -= dt; d.duck.setFlash(Math.max(0, d.flashT * 2.5)); }
       } else if (d.state === 'fall') {
         d.vy -= 20 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt; wPos(d, d.x, d.y, d.z); d.duck.update(dt, d.t < 0.25 ? 'hit' : 'fall', 0, d.vy, 0);
-        const gy = Math.max(wGround(d.x, d.z), 0), off = d.boss ? 1.4 : 0.45;
+        const rawGy = wGround(d.x, d.z), gy = Math.max(rawGy, 0), off = d.boss ? 1.4 : 0.45;
         if (d.y <= gy + off) {
-          d.y = gy + off; d.state = 'down'; d.downT = 0; wPos(d, d.x, d.y, d.z); Sfx.play(wGround(d.x, d.z) < 0 ? 'splash' : 'land'); wV.set(d.x, gy + 0.2, d.z); FX.dust(wV);
+          d.y = gy + off; d.state = 'down'; d.downT = 0; wPos(d, d.x, d.y, d.z); Sfx.play(rawGy < 0 ? 'splash' : 'land'); wV.set(d.x, gy + 0.2, d.z); FX.dust(wV);
           if (d.boss) { wRemove(d); continue; }
           d.duck.group.rotation.set(0, d.duck.yaw, -1.3);
         }
       } else if (d.state === 'down') {
         d.downT += dt;
-        if (d.downT > 28 && (!W.fetch || W.fetch.d !== d)) wRemove(d);
+        if (d.downT > 45 || (d.downT > 28 && (!W.fetch || W.fetch.d !== d))) wRemove(d);
       }
     }
     W.spawnT -= dt; if (flying < 6 && W.spawnT <= 0) { wSpawnDuck('normal', true); W.spawnT = 3.5; }
@@ -1178,16 +1268,17 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     return true;
   }
   function updateWalk(dt) {
-    W.hintT += dt; if (W.hintT > 14) wel.prompt.classList.remove('show');
+    W.hintT += dt; if (hintShown && W.hintT > 14) { hintShown = false; wel.prompt.classList.remove('show'); }
     if (W.shop || W.end) return;
     W.themeT += dt; if (W.run) { if (W.themeT > PHASE) endPhase(); } else if (W.themeT > 70) { W.themeT = 0; W.themeI = (W.themeI + 1) % SEQ.length; if (typeof Music !== 'undefined') Music.play('game', { theme: SEQ[W.themeI] }); }
     const ct = TNAMES[SEQ[W.themeI]]; if (ct !== lastClockTxt) { lastClockTxt = ct; wel.clock.textContent = ct; }
     if (W.run) {
-      wel.quota.style.display = '';
+      if (lastQuotaVis !== true) { lastQuotaVis = true; wel.quota.style.display = ''; }
       const qt = 'QUOTA ' + W.pbag + '/' + W.quota + ' \u00b7 ' + Math.max(0, Math.ceil(PHASE - W.themeT)) + 's';
       if (qt !== lastQuotaTxt) { lastQuotaTxt = qt; wel.quota.textContent = qt; }
-      wel.quota.classList.toggle('ok', W.pbag >= W.quota);
-    } else wel.quota.style.display = 'none';
+      const qok = W.pbag >= W.quota;
+      if (qok !== lastQuotaOk) { lastQuotaOk = qok; wel.quota.classList.toggle('ok', qok); }
+    } else if (lastQuotaVis !== false) { lastQuotaVis = false; wel.quota.style.display = 'none'; }
     // contract replacement countdown (pauses cleanly with game)
     let conChanged = false;
     for (let i = 0; i < W.contracts.length; i++) {
@@ -1221,6 +1312,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (W.fy <= gy) { if (!W.ground && W.vy < -5) Sfx.play(gy < 0 ? 'splash' : 'step'); W.fy = gy; W.vy = 0; W.ground = true; } else if (W.fy - gy > 0.06) W.ground = false;
     const spd = Math.hypot(W.vx, W.vz);
     const isSpr = sprint && spd > 4.5 && W.zoom < 0.2;
+    W.sprinting = isSpr;
     if (isSpr !== lastSpr) { lastSpr = isSpr; wel.cross.classList.toggle('spr', isSpr); }
     if (W.ground && spd > 0.5) { W.bob += dt * spd * 1.55; const s = Math.floor(W.bob / Math.PI); if (s !== W.step) { W.step = s; Sfx.play(inWater ? 'splash' : 'step'); } }
     const bobY = W.ground ? Math.sin(W.bob) * 0.045 * Math.min(1, spd / 4) : 0;
@@ -1228,14 +1320,21 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     if (W.reload > 0) {
       W.reload -= dt;
       if (W.reload <= 0) { W.reload = 0; W.ammo = capAmmo(); Sfx.play('reloadClose'); wAmmoHud(); }
-      else { const pct = clamp((1 - W.reload / Math.max(0.05, W.reloadDur)) * 100, 0, 100); wel.ammo.style.setProperty('--rp', pct.toFixed(1) + '%'); }
+      else {
+        const pct = clamp((1 - W.reload / Math.max(0.05, W.reloadDur)) * 100, 0, 100);
+        const rp = pct.toFixed(1) + '%';
+        if (rp !== lastRp) { lastRp = rp; wel.ammo.style.setProperty('--rp', rp); }
+      }
     }
     const ar = Math.max(1, innerWidth) / Math.max(1, innerHeight);
     const base = ar >= 1.3 ? 72 : Math.min(98, 72 * Math.pow(1.3 / ar, 0.5));
     const tf = Math.max(10, (base + (sprint ? 6 : 0)) * (1 - W.zoom * zoomK()) - (G.slowFor > 0 ? 6 : 0));
-    camera.fov += (tf - camera.fov) * damp(11, dt); camera.updateProjectionMatrix();
+    if (Math.abs(tf - camera.fov) > 1e-4) { camera.fov += (tf - camera.fov) * damp(11, dt); camera.updateProjectionMatrix(); }
     camera.rotation.order = 'YXZ'; camera.position.set(W.x, W.fy + 1.7 + bobY - (inWater ? 0.25 : 0), W.z); camera.rotation.set(W.pitch + W.kick * 0.035, W.yaw, Math.sin(W.bob) * 0.004 * Math.min(1, spd / 4)); camera.updateMatrixWorld();
-    wel.scope.style.opacity = (W.zoom * 0.92).toFixed(2);
+    const sVis = W.zoom > 0.005;
+    if (sVis !== lastScopeVis) { lastScopeVis = sVis; wel.scope.style.visibility = sVis ? 'visible' : 'hidden'; }
+    const sOp = sVis ? (W.zoom * 0.92).toFixed(2) : '0';
+    if (sOp !== lastScopeOp) { lastScopeOp = sOp; wel.scope.style.opacity = sOp; }
     wDucksUpdate(dt * G.ts); wDogUpdate(dt);
     rain.position.set(W.x, W.fy, W.z + 7); motes.position.set(W.x, W.fy - 0.4, W.z + 3);
     Land.update(W.x, W.fy, W.z, fx, fz, dt);
@@ -1244,7 +1343,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   function wMini() {
     const S = 150, sc = S / Land.SIZE, px = (x) => (x + Land.HALF) * sc;
     mctx.clearRect(0, 0, S, S);
-    const blink = (performance.now() / 300 | 0) % 2;
+    const blink = ((G.clock * 3.33) | 0) % 2;
     for (const d of W.ducks) { if (d.state !== 'fly') continue; if (d.gold) { mctx.fillStyle = blink ? '#fff7b8' : '#ffc233'; mctx.fillRect(px(d.x) - 3, px(d.z) - 3, 6, 6); } else if (d.boss) { mctx.fillStyle = '#ff3a5a'; mctx.fillRect(px(d.x) - 3, px(d.z) - 3, 6, 6); } else { mctx.fillStyle = '#ffd23a'; mctx.fillRect(px(d.x) - 1.5, px(d.z) - 1.5, 3, 3); } }
     mctx.fillStyle = '#ffb067'; mctx.beginPath(); mctx.arc(px(wd.x), px(wd.z), 2.4, 0, 6.283); mctx.fill();
     mctx.fillStyle = '#c0392b'; mctx.fillRect(px(Land.CAB.x) - 2.5, px(Land.CAB.z) - 2.5, 5, 5);
@@ -1283,6 +1382,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     const L = [[P.x + P.dx * P.len - P.dz * P.w / 2, P.y + 1.15, P.z + P.dz * P.len + P.dx * P.w / 2], [P.x + P.dx * P.len + P.dz * P.w / 2, P.y + 1.15, P.z + P.dz * P.len - P.dx * P.w / 2], [cx + w / 2 + 1.5, cy + 1.9, cz + dd * 0.33], [cx + w / 2 + 1.5, cy + 1.9, cz - dd * 0.33]];
     const lb = []; for (const l of L) lb.push({ geo: BOX, m: M(l[0], l[1], l[2], 0, 0, 0, 0.22, 0.32, 0.22), part: 0 }, { geo: CYLG, m: M(l[0], l[1] - 0.75, l[2], 0, 0, 0, 0.07, 1.4, 0.07), part: 0 });
     mk(lb.filter((_, i) => i % 2 === 0), 0xffd070).material.uniforms.uEmis.value = 1.3; mk(lb.filter((_, i) => i % 2 === 1), 0x4a3a2a);
+    CYLG.dispose(); BOX.dispose();
     const gp = new Float32Array(L.length * 3); L.forEach((l, i) => { gp[i * 3] = l[0]; gp[i * 3 + 1] = l[1]; gp[i * 3 + 2] = l[2]; });
     const gg = new T.BufferGeometry(); gg.setAttribute('position', new T.BufferAttribute(gp, 3));
     const gm = finish(new T.ShaderMaterial({ transparent: true, depthWrite: false, blending: T.AdditiveBlending, uniforms: { uNight: motes.material.uniforms.uNight, uTime: U.uTime, uScale: { value: renderer.domElement.height * 0.65 } },
@@ -1303,8 +1403,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     World.rate = 0.4; World.setDetail(TIERS[tier]);
     W.hintT = 0; W.shop = false; wel.shop.classList.remove('show');
     W.contracts = []; for (let i = 0; i < 3; i++) W.contracts.push(newContract()); renderContracts();
-    resetRun(); rankHud(); W.lyaw = W.yaw; W.lpit = W.pitch; W.tutAcc = 0; tutSet(save.tut ? 99 : 0); wel.way.style.display = 'none';
-    wel.prompt.classList.add('show');
+    resetRun(); rankHud(); W.lyaw = W.yaw; W.lpit = W.pitch; W.tutAcc = 0; tutSet(save.tut ? 99 : 0); wel.way.style.display = 'none'; wel.way._vis = false;
+    hintShown = true; wel.prompt.classList.add('show');
     wel.prompt.innerHTML = IS_TOUCH ? 'Left stick: walk &middot; Drag right side: look &middot; FIRE: shoot' : '<kbd>WASD</kbd> walk &middot; <kbd>Shift</kbd> sprint &middot; <kbd>Click</kbd> shoot &middot; <kbd>RMB</kbd>/<kbd>Z</kbd> zoom &middot; <kbd>R</kbd> reload &middot; <kbd>C</kbd> call &middot; <kbd>E</kbd> sniff &middot; <kbd>B</kbd> shop &middot; <kbd>F</kbd> photo &middot; <kbd>Esc</kbd> menu';
     if (!IS_TOUCH) { wel.lock.classList.add('show'); lockPointer(false); }
     syncCross();
@@ -1312,12 +1412,12 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   function exitWalk() {
     W.on = false; walkActive = false; W.autoReloadT = 0; W.cap = false; G.themeForce = -1; ceiling = 4;
     if (G.paused) setPause(false, true);
-    zoomOff(); W.zoom = 0; wel.scope.style.opacity = '0';
+    zoomOff(); W.zoom = 0; W.sprinting = false; wel.scope.style.opacity = '0'; wel.scope.style.visibility = 'hidden'; lastScopeOp = '0'; lastScopeVis = false; hintShown = false;
     document.body.classList.remove('walk'); try { document.exitPointerLock(); } catch (e) { }
     Land.leave(); if (props) props.grp.visible = false; World.rate = 1; World.setDetail(TIERS[tier]); rain.position.set(0, 0, 0); motes.position.set(0, 0, 0);
     for (const d of W.ducks.slice()) wRemove(d); W.boss = null; W.gold = null; W.fetch = null; wd.carry = null; wel.shop.classList.remove('show'); W.shop = false;
     wel.boss.classList.remove('show'); wel.combo.classList.remove('pop'); wel.combo.textContent = '';
-    for (const m of MARKS) m.style.display = 'none';
+    for (let i = 0; i < MARKS.length; i++) { MARKS[i].style.display = 'none'; MARKS[i]._vis = false; } lastMarkCount = 0;
     dog.release(); dog.setPose('hidden'); dog.group.scale.setScalar(1); dog.group.rotation.set(0, 0, 0);
     if (typeof Weapon !== 'undefined') Weapon.reset();
     G.mode = 'title'; G.t = 0; G.clock = 6; G.slowFor = 0; G.tsT = 1; G.ts = 1; Post.slowmo(0); el.title.classList.add('show'); wel.lock.classList.remove('show');
@@ -1364,13 +1464,19 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   $('wexit').addEventListener('click', (e) => { e.stopPropagation(); if (!W.on || W.end) return; if (W.shop) setShop(false); setPause(true); });
   $('walkbtn').addEventListener('click', (e) => { e.stopPropagation(); enterWalk(); });
   function takePhoto() {
-    let url; try { url = renderer.domElement.toDataURL('image/png'); } catch (e) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); return; }
     const name = 'duck-shoot-3d-' + Date.now() + '.png', ok = () => wToast([{ t: 'PHOTO SAVED', s: 2, c1: '#fff', c2: '#9cd7ff' }], 1.4);
-    const bin = atob(url.split(',')[1]), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    const blob = new Blob([u8], { type: 'image/png' });
-    const viaLink = () => { try { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); ok(); } catch (e) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); } };
-    if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { if (!d) return viaLink(); return d.save({ filename: name, data: blob }).then(ok, () => wToast([{ t: 'Photo cancelled', s: 1 }], 1.2)); }, viaLink);
-    else viaLink();
+    const saveBlob = (blob) => {
+      if (!blob) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); return; }
+      const viaLink = () => { try { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); ok(); } catch (e) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); } };
+      if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { if (!d) return viaLink(); return d.save({ filename: name, data: blob }).then(ok, () => wToast([{ t: 'Photo cancelled', s: 1 }], 1.2)); }, viaLink);
+      else viaLink();
+    };
+    try {
+      if (renderer.domElement.toBlob) { renderer.domElement.toBlob(saveBlob, 'image/png'); return; }
+      const url = renderer.domElement.toDataURL('image/png');
+      const bin = atob(url.split(',')[1]), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      saveBlob(new Blob([u8], { type: 'image/png' }));
+    } catch (e) { wToast([{ t: 'Photo not available here', s: 1 }], 1.6); }
   }
 
 
@@ -1463,7 +1569,7 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
     let tx = TGT.x + mx * 3.2, ty = TGT.y + my * 1.4 + G.kick * 0.5;
     if (G.mode === 'title') { cx = Math.sin(G.clock * 0.18) * 2.4; cy = 2.6 + Math.sin(G.clock * 0.13) * 0.3; tx = Math.sin(G.clock * 0.18 + 0.6) * 3; ty = 5.6; }
     const dz = G.mode === 'title' ? Math.pow(Math.max(0, 1 - G.clock / 5), 3) * 11 : 0; camera.position.set(cx, cy - dz * 0.05, CAM.z + dz); camera.lookAt(tx, ty, TGT.z); camera.updateMatrixWorld();
-    { const ar = Math.max(1, innerWidth) / Math.max(1, innerHeight), bf = ar >= 1.3 ? 55 : Math.min(85, 55 * Math.pow(1.3 / ar, 0.7)); camera.fov += ((G.slowFor > 0 ? bf * 0.78 : bf) - camera.fov) * damp(9, dt); camera.updateProjectionMatrix(); }
+    { const ar = Math.max(1, innerWidth) / Math.max(1, innerHeight), bf = ar >= 1.3 ? 55 : Math.min(85, 55 * Math.pow(1.3 / ar, 0.7)), tf = G.slowFor > 0 ? bf * 0.78 : bf; if (Math.abs(tf - camera.fov) > 1e-4) { camera.fov += (tf - camera.fov) * damp(9, dt); camera.updateProjectionMatrix(); } }
     }
     const tIdx = G.mode === 'walk' ? SEQ[W.themeI] : G.themeForce >= 0 ? G.themeForce : (G.mode === 'title' ? Math.floor(G.clock / 10) % 6 : -1);
     World.update(G.clock, dt, tIdx >= 0 ? 1 + 2 * tIdx : G.round, camera);
@@ -1473,9 +1579,8 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
       } else if (G.mode === 'walk') {
         const yd = clamp(angDiff(W.yaw, W.prevYaw), -0.35, 0.35), pd = clamp(W.pitch - W.prevPitch, -0.35, 0.35);
         W.prevYaw = W.yaw; W.prevPitch = W.pitch;
-        const k = W.keys; const sp = Math.hypot(W.vx, W.vz);
-        const spr = !!(k.ShiftLeft || k.ShiftRight) && sp > 5;
-        Weapon.update(dt, G.clock, { mode: 'walk', zoom: W.zoom, speed: sp, sprint: spr, grounded: W.ground, yawDelta: yd, pitchDelta: pd });
+        const sp = Math.hypot(W.vx, W.vz);
+        Weapon.update(dt, G.clock, { mode: 'walk', zoom: W.zoom, speed: sp, sprint: W.sprinting, grounded: W.ground, yawDelta: yd, pitchDelta: pd });
       } else if (G.mode === 'play') {
         Weapon.update(dt, G.clock, { mode: 'classic', mouseX: G.mouse.x, mouseY: G.mouse.y });
       } else {
@@ -1485,15 +1590,18 @@ void main(){vec4 mv=modelViewMatrix*vec4(position,1.); vC=aCol; gl_PointSize=aSi
   }
   // title ducks
   const titleDucks = [getDuck('red'), getDuck('blue'), getDuck('black')];
+  let titleDucksShown = true;
   function updateTitle(dt) {
-    titleDucks.forEach((d, i) => {
+    titleDucksShown = true;
+    for (let i = 0; i < titleDucks.length; i++) {
+      const d = titleDucks[i];
       const t = G.clock * (0.5 + i * 0.07) + i * 2.1, R = 8 + i * 2;
       const x = Math.cos(t) * R, z = -12 + Math.sin(t) * 1.5, y = 7 + Math.sin(t * 1.7 + i) * 1.6;
       const vx = -Math.sin(t) * R * (0.5 + i * 0.07), vz = Math.cos(t) * 1.5 * 0.5, vy = Math.cos(t * 1.7 + i) * 1.6 * 1.7 * 0.5;
       d.group.visible = true; d.group.position.set(x, y, z); d.update(dt, 'fly', vx, vy, vz);
-    });
+    }
   }
-  function hideTitleDucks() { titleDucks.forEach(d => d.group.visible = false); }
+  function hideTitleDucks() { if (!titleDucksShown) return; titleDucksShown = false; for (let i = 0; i < titleDucks.length; i++) titleDucks[i].group.visible = false; }
 
   // ---------- main loop ----------
   let last = performance.now();

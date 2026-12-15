@@ -206,6 +206,7 @@ const Music = (function () {
     cache[key] = S; return S;
   }
 
+  const ARP_SH = [0, 2, 4, 7, 4, 2];
   function stepOnce() {
     const tr = cur, S = tr.song, s = tr.step, tc = tempo;
     const sd = 60 / S.bpm / 4 / tc;
@@ -216,7 +217,7 @@ const Music = (function () {
     if (L) tone(tr, t, L.len * sd * 0.92, mtof(degMidi(S.root, S.sc, L.deg)), 0.15, wLead, L.len >= 4 ? { vib: true } : null);
     // arp
     if (S.arp === 1 || st % 2 === 0) {
-      const sh = [0, 2, 4, 7, 4, 2][(st >> (S.arp === 2 ? 1 : 0)) % 6];
+      const sh = ARP_SH[(st >> (S.arp === 2 ? 1 : 0)) % 6];
       tone(tr, t, sd * 0.8, mtof(degMidi(S.root, S.sc, d + sh)), 0.045, wArp, null);
     }
     // bass
@@ -239,6 +240,7 @@ const Music = (function () {
     if (!ctx || ctx.state !== 'running' || !cur || paused || !cur.song) return;
     try {
       const now = ctx.currentTime;
+      if (muted) { nextT = now + 0.05; return; }
       if (nextT < now - 0.5) nextT = now + 0.05;
       let guard = 0;
       while (nextT < now + AHEAD && guard++ < 32) stepOnce();
@@ -353,6 +355,7 @@ const Music = (function () {
       try {
         if (ctx && muteG) {
           const n = ctx.currentTime;
+          if (!muted) nextT = n + 0.05;
           holdParam(muteG.gain, n);
           muteG.gain.setTargetAtTime(muted ? 0 : 1, n, 0.03);
         }

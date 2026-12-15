@@ -61,20 +61,24 @@ void main(){
   float sd=max(dot(d,uSunDir),0.);
   col+=uSunCol*(pow(max(sd,1e-4),5.)*0.18+pow(max(sd,1e-4),40.)*0.55)*(1.-uMoon*0.75);
   float disc=smoothstep(0.99935,0.99965,sd);
-  // moon crescent
-  vec3 off=normalize(uSunDir+vec3(0.006,0.0035,0.));
-  float cres=1.-smoothstep(0.99935,0.99965,dot(d,off))*0.92*step(0.5,uMoon);
+  float cres=1.;
+  if(uMoon>0.01){
+    vec3 off=normalize(uSunDir+vec3(0.006,0.0035,0.));
+    cres=1.-smoothstep(0.99935,0.99965,dot(d,off))*0.92*step(0.5,uMoon);
+  }
   col+=uSunCol*disc*mix(9.,2.4,uMoon)*mix(1.,cres,uMoon);
   float cloudCov=0.;
   if(h>-0.02){
     vec2 uv=d.xz/(max(h,0.)+0.14)*0.85+vec2(uTime*0.018,uTime*0.007);
     float c=fbm(uv*1.25); float cov=smoothstep(0.46-uStorm*0.34,0.74-uStorm*0.3,c);
-    float c2=uOct>2.5?fbm(uv*1.25+uSunDir.xz*0.22):c-0.04;
-    float lit=clamp((c-c2)*3.4+0.55,0.,1.);
-    vec3 cc=mix(uCShade,uCLit,lit)+uSunCol*pow(max(sd,1e-4),7.)*0.5*lit;
-    cc+=vec3(0.42,0.48,0.68)*uBolt*0.6;
-    cloudCov=cov*smoothstep(-0.02,0.16,h);
-    col=mix(col,cc,cloudCov*0.96);
+    if(cov>0.005){
+      float c2=uOct>2.5?fbm(uv*1.25+uSunDir.xz*0.22):c-0.04;
+      float lit=clamp((c-c2)*3.4+0.55,0.,1.);
+      vec3 cc=mix(uCShade,uCLit,lit)+uSunCol*pow(max(sd,1e-4),7.)*0.5*lit;
+      cc+=vec3(0.42,0.48,0.68)*uBolt*0.6;
+      cloudCov=cov*smoothstep(-0.02,0.16,h);
+      col=mix(col,cc,cloudCov*0.96);
+    }
   }
   float skyVis=1.-cloudCov*0.92;
   if(uAur>0.01&&h>0.04){
@@ -83,12 +87,16 @@ void main(){
     vec3 ac=mix(vec3(0.15,1.,0.55),vec3(0.65,0.3,1.),smoothstep(0.15,0.6,h));
     col+=ac*wv*wv*wv*cur*uAur*0.6*skyVis;
   }
-  vec3 p=d*70.; vec3 ip=floor(p); vec3 fp=fract(p)-.5;
-  float r=hash(ip.xy+ip.z*17.3); float st=step(0.988,r)*(1.-smoothstep(0.,.34,length(fp)))*(0.55+0.45*sin(uTime*3.+r*60.));
-  col+=vec3(1.,.95,.85)*st*uStars*smoothstep(0.03,0.3,h)*2.*skyVis;
-  float ss=fract(uTime*0.09); // rare shooting star
-  vec3 sdir=normalize(vec3(-0.5+ss*1.0,0.55-ss*0.25,-0.8)); float sh=smoothstep(0.99985,1.,dot(d,sdir));
-  col+=vec3(1.)*sh*uStars*step(ss,0.5)*3.*skyVis;
+  if(uStars>0.005&&h>0.02){
+    vec3 p=d*70.; vec3 ip=floor(p); vec3 fp=fract(p)-.5;
+    float r=hash(ip.xy+ip.z*17.3); float st=step(0.988,r)*(1.-smoothstep(0.,.34,length(fp)))*(0.55+0.45*sin(uTime*3.+r*60.));
+    col+=vec3(1.,.95,.85)*st*uStars*smoothstep(0.03,0.3,h)*2.*skyVis;
+    float ss=fract(uTime*0.09);
+    if(ss<0.5){
+      vec3 sdir=normalize(vec3(-0.5+ss*1.0,0.55-ss*0.25,-0.8)); float sh=smoothstep(0.99985,1.,dot(d,sdir));
+      col+=vec3(1.)*sh*uStars*3.*skyVis;
+    }
+  }
   if(uBolt>0.01){
     float az=atan(d.x,-d.z+1e-5);
     float pth=uBoltA+(vnoise(vec2(h*16.,uBoltA*9.))-.5)*0.2+(vnoise(vec2(h*44.,3.7))-.5)*0.05;
@@ -117,7 +125,7 @@ void main(){
   c*=0.55+0.45*smoothstep(-12.,-6.,vWP.z)+0.0; // darker near hedge shadow
   c*=1.-0.35*(1.-smoothstep(-10.,-8.,vWP.z))*smoothstep(-16.,-10.,vWP.z);
   vec3 lit=uAmb*0.95+uSunCol*max(uSunW.y,0.15)*0.5;
-  gl_FragColor=vec4(applyFog(c*lit,length(cameraPosition-vWP)),1.);
+  gl_FragColor=vec4(applyFog(c*lit,vD),1.);
 }`
 });
 finish(groundMat);
@@ -129,24 +137,39 @@ const waterMat = new T.ShaderMaterial({
   vertexShader: `varying vec3 vWP; varying float vD; void main(){vec4 w=modelMatrix*vec4(position,1.);vWP=w.xyz;vec4 mv=viewMatrix*w;vD=length(mv.xyz);gl_Position=projectionMatrix*mv;}`,
   fragmentShader: NOISE + FOGF + `
 varying vec3 vWP; varying float vD; uniform float uTime; uniform vec3 uSunW,uSunCol,uTop,uHor,uDeep;
+vec3 vnoiseG(vec2 p){
+  vec2 i=floor(p),f=fract(p);
+  vec2 u=f*f*(3.-2.*f),du=6.*f*(1.-f);
+  float a=hash(i),b=hash(i+vec2(1.,0.)),c=hash(i+vec2(0.,1.)),d=hash(i+vec2(1.,1.));
+  float k0=b-a,k1=c-a,k2=a-b-c+d;
+  return vec3(a+k0*u.x+k1*u.y+k2*u.x*u.y, du*vec2(k0+k2*u.y,k1+k2*u.x));
+}
+vec2 fbmGrad(vec2 p){
+  float a=.5,w=0.,sc=1.; vec2 g=vec2(0.);
+  for(int i=0;i<3;i++){
+    if(float(i)>=uOct)break;
+    g+=vnoiseG(p).yz*(sc*a); w+=a;
+    p=p*2.03+7.1; sc*=2.03; a*=.5;
+  }
+  return g/max(w,1e-4);
+}
 void main(){
   vec3 V=normalize(cameraPosition-vWP);
   vec2 q1=vWP.xz*0.75+vec2(uTime*0.32,uTime*0.21);
   vec2 q2=vWP.xz*1.15+vec2(-uTime*0.24,uTime*0.29);
-  float e=0.07;
-  float h0=fbm(q1)*0.6+vnoise(q2)*0.4;
-  float hx=fbm(q1+vec2(e,0.))*0.6+vnoise(q2+vec2(e,0.))*0.4;
-  float hz=fbm(q1+vec2(0.,e))*0.6+vnoise(q2+vec2(0.,e))*0.4;
-  vec3 n=normalize(vec3((h0-hx)*4.5,1.,(h0-hz)*4.5));
+  vec2 dh=(fbmGrad(q1)*0.6+vnoiseG(q2).yz*0.4)*0.315;
+  vec3 n=normalize(vec3(-dh.x,1.,-dh.y));
   float fr=0.04+0.96*pow(max(1.-max(dot(n,V),0.),1e-4),4.);
   vec3 R=reflect(-V,n); R.y=abs(R.y);
   vec3 sk=mix(uHor,uTop,pow(max(clamp(R.y,0.,1.),1e-4),0.5));
   vec3 col=mix(uDeep,sk,clamp(fr*1.4,0.,1.));
   float rds=max(dot(R,uSunW),0.);
-  float sp=pow(max(rds,1e-4),180.);
-  float spk=smoothstep(0.76,0.92,vnoise(vWP.xz*2.8+vec2(uTime*0.5,-uTime*0.35)))*pow(max(rds,1e-4),30.);
-  col+=uSunCol*(sp*2.4+spk*1.3);
-  gl_FragColor=vec4(applyFog(col,length(cameraPosition-vWP)),1.);
+  if(rds>0.65){
+    float sp=pow(max(rds,1e-4),180.);
+    float spk=smoothstep(0.76,0.92,vnoise(vWP.xz*2.8+vec2(uTime*0.5,-uTime*0.35)))*pow(max(rds,1e-4),30.);
+    col+=uSunCol*(sp*2.4+spk*1.3);
+  }
+  gl_FragColor=vec4(applyFog(col,vD),1.);
 }`
 });
 finish(waterMat);
@@ -191,18 +214,30 @@ const hills = [
 
 // ---------------- instanced scenery (trees, hedge) ----------------
 function mergeGeos(list) {
-  const P = [], N = [], A = [];
-  for (const it of list) {
-    let g = it.geo.index ? it.geo.toNonIndexed() : it.geo.clone();
+  let totalVerts = 0;
+  const prepared = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    const g = it.geo.index ? it.geo.toNonIndexed() : it.geo.clone();
     g.applyMatrix4(it.m);
-    const p = g.attributes.position.array, n = g.attributes.normal.array;
-    for (let i = 0; i < p.length; i++) { P.push(p[i]); N.push(n[i]); }
-    for (let i = 0; i < p.length / 3; i++) A.push(it.part);
+    const vCount = g.attributes.position.count;
+    totalVerts += vCount;
+    prepared.push(g, it.part, vCount);
+  }
+  const P = new Float32Array(totalVerts * 3), N = new Float32Array(totalVerts * 3), A = new Float32Array(totalVerts);
+  let vOff = 0;
+  for (let i = 0; i < prepared.length; i += 3) {
+    const g = prepared[i], part = prepared[i + 1], vCount = prepared[i + 2];
+    P.set(g.attributes.position.array, vOff * 3);
+    N.set(g.attributes.normal.array, vOff * 3);
+    if (part !== 0) A.fill(part, vOff, vOff + vCount);
+    vOff += vCount;
+    g.dispose();
   }
   const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.Float32BufferAttribute(P, 3));
-  g.setAttribute('normal', new T.Float32BufferAttribute(N, 3));
-  g.setAttribute('aPart', new T.Float32BufferAttribute(A, 1));
+  g.setAttribute('position', new T.BufferAttribute(P, 3));
+  g.setAttribute('normal', new T.BufferAttribute(N, 3));
+  g.setAttribute('aPart', new T.BufferAttribute(A, 1));
   return g;
 }
 const mtx = (x, y, z, sx, sy, sz) => new T.Matrix4().compose(new T.Vector3(x, y, z), new T.Quaternion(), new T.Vector3(sx, sy, sz));
@@ -283,12 +318,22 @@ const heroM = instancedScenery(heroGeo, sceneryMat({ bump: 0.3 }), heroOffs, her
 const bushM = instancedScenery(bushGeo, sceneryMat({ sx: 1.9, sy: 2.2, sz: 1.4, bump: 0.32, dark: 0.95 }), bushOffs, bushRands);
 
 // ---------------- grass blades ----------------
-function makeGrass() {
-  const S = 4, pos = [], idx = [];
-  for (let i = 0; i <= S; i++) { const t = i / S; pos.push(-1, t, 0, 1, t, 0); }
-  for (let i = 0; i < S; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+function makeBladeGeo() {
+  // 3-segment tapered blade with single pointed tip (7 verts, 5 tris vs 10 verts, 8 tris)
+  const pos = new Float32Array([
+    -1, 0.00, 0,  1, 0.00, 0,
+    -1, 0.35, 0,  1, 0.35, 0,
+    -1, 0.72, 0,  1, 0.72, 0,
+     0, 1.00, 0
+  ]);
+  const idx = new Uint16Array([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6]);
   const g = new T.InstancedBufferGeometry();
-  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+  g.setAttribute('position', new T.BufferAttribute(pos, 3));
+  g.setIndex(new T.BufferAttribute(idx, 1));
+  return g;
+}
+function makeGrass() {
+  const g = makeBladeGeo();
   const N = 30000, off = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) {
     const z = -8.4 + rr() * 5.9, x = -26 + rr() * 52;
@@ -453,7 +498,7 @@ const World = {
       let f = Math.exp(-strikeT * 10); if (strikeDouble && strikeT > 0.15) f = Math.max(f, 0.85 * Math.exp(-(strikeT - 0.15) * 7));
       this.flash = strikeT < 1.2 ? f : 0;
       if (!thunderDone && strikeT > thunderAt) { thunderDone = true; if (this.onThunder) this.onThunder(); }
-    } else this.flash = 0;
+    } else { this.flash = 0; thunderDone = true; strikeT = 99; }
     skyMat.uniforms.uBolt.value = this.flash;
     if (settle < 7 / this.rate) { settle += dt; this.applyTheme(dt, false); }
     U.uSunV.value.copy(U.uSunW.value).transformDirection(camera.matrixWorldInverse);
@@ -632,7 +677,7 @@ gl_FragColor=vec4(mix(vec3(1.,.42,.08),vec3(1.,.96,.78),clamp(core*1.2,0.,1.))*m
       const mode = st.mode || 'hidden', zoom = cl(st.zoom || 0, 0, 1);
       rec *= Math.exp(-dt * 12); snapK *= Math.exp(-dt * 16);
       if (flT > 0) { flT = Math.max(0, flT - dt); const f = flT / 0.06; flG.visible = f > 0.01; flMat.uniforms.uAlpha.value = f; wMuzU.value = f * 1.15; }
-      else { flG.visible = false; wMuzU.value = 0; }
+      else if (flG.visible || wMuzU.value !== 0) { flG.visible = false; wMuzU.value = 0; }
       for (let i = 0; i < pool.length; i++) {
         const s = pool[i];
         if (!s.a) continue; s.l -= dt; s.vy -= 4.8 * dt;
@@ -730,7 +775,7 @@ void main(){
   float l=dot(col,vec3(.299,.587,.114)); col=mix(vec3(l),col,uSat*(1.-uSlow*0.55)); col=(col-.5)*uCon+.5;
   col=mix(col,col*vec3(0.85,0.95,1.15),uSlow*0.5);
   col*=1.-(uVig+uPunch*0.18+uSlow*0.25)*smoothstep(.22,.82,length(c*vec2(1.05,1.)));
-  col+=(h21(gl_FragCoord.xy+fract(uTime)*91.)-.5)*uGrain;
+  if(uGrain>0.001) col+=(h21(gl_FragCoord.xy+fract(uTime)*91.)-.5)*uGrain;
   gl_FragColor=vec4(clamp(col,0.,1.),1.);
 }`
 };
@@ -749,13 +794,14 @@ class WeaponPass extends T.Pass {
 const _sv = new T.Vector3(), _sz = new T.Vector2();
 const Post = {
   ok: false, shockT: 9, shockX: 0.5, shockY: 0.5, punchV: 0, slow: 0, slowT: 0, q: null, composer: null, bloom: null, fin: null, wPass: null, _lastPunchOp: '',
+  _builtMsaa: -1, _builtBloom: -1, _lastDirect: null,
   init(renderer, scene, camera) {
     this.renderer = renderer; this.scene = scene; this.camera = camera; this.punchEl = document.getElementById('punch');
     Weapon.init();
     const s = size0(renderer); Weapon.resize(Math.max(1, s.x), Math.max(1, s.y));
   },
   _dispose() {
-    this.wPass = null;
+    this.wPass = null; this._builtMsaa = -1; this._builtBloom = -1;
     if (this.bloom) {
       try {
         this.bloom.dispose();
@@ -780,12 +826,20 @@ const Post = {
       this.composer = null;
     }
   },
-  build(q) {
+  build(q, force) {
     this.q = q; const r = this.renderer;
+    const size = size0(r), w = Math.max(1, size.x || this.w || 1), h = Math.max(1, size.y || this.h || 1), pr = r.getPixelRatio() || 1;
+    this.w = w; this.h = h; U.uPR.value = pr; Weapon.resize(w, h);
+    // Fast path: if pipeline topology is unchanged, just resize instead of destroying RTs & recompiling shaders
+    if (!force && q.post && this.ok && this.composer && this._builtMsaa === q.msaa && this._builtBloom === q.bloom) {
+      this.resize(w, h, pr);
+      return;
+    }
+    if (!force && !q.post && !this.ok && this._lastDirect === true) {
+      return;
+    }
     this._dispose();
     this.ok = false;
-    const size = size0(r), w = Math.max(1, this.w || size.x), h = Math.max(1, this.h || size.y), pr = r.getPixelRatio() || 1;
-    this.w = w; this.h = h; U.uPR.value = pr; Weapon.resize(w, h);
     if (q.post) {
       try {
         const isW2 = r.capabilities.isWebGL2;
@@ -805,24 +859,37 @@ const Post = {
           rt = new T.WebGLRenderTarget(rw, rh, opts);
         }
         this.composer = new T.EffectComposer(r, rt);
-        this.composer._width = w; this.composer._height = h; this.composer._pixelRatio = pr;
+        this.composer._width = rw; this.composer._height = rh; this.composer._pixelRatio = 1;
         this.composer.addPass(new T.RenderPass(this.scene, this.camera));
         this.wPass = new WeaponPass(); this.composer.addPass(this.wPass);
         if (q.bloom) { this.bloom = new T.UnrealBloomPass(new T.Vector2(rw, rh), 0.3, 0.55, 1.15); this.composer.addPass(this.bloom); }
         this.fin = new T.ShaderPass(FinalShader); this.composer.addPass(this.fin);
         r.toneMapping = T.NoToneMapping; r.outputEncoding = T.LinearEncoding; this.ok = true;
+        this._builtMsaa = q.msaa; this._builtBloom = q.bloom;
         if (this.punchEl) { this.punchEl.style.opacity = '0'; this._lastPunchOp = '0'; }
       } catch (e) { this._dispose(); this.ok = false; }
     }
-    if (!this.ok) { r.toneMapping = T.ACESFilmicToneMapping; r.outputEncoding = T.sRGBEncoding; }
-    for (let i = 0; i < ALLMATS.length; i++) ALLMATS[i].needsUpdate = true;
-    document.body.classList.toggle('direct', !this.ok);
+    const direct = !this.ok;
+    if (direct) { r.toneMapping = T.ACESFilmicToneMapping; r.outputEncoding = T.sRGBEncoding; }
+    if (force || this._lastDirect !== direct) {
+      this._lastDirect = direct;
+      for (let i = 0; i < ALLMATS.length; i++) ALLMATS[i].needsUpdate = true;
+    }
+    document.body.classList.toggle('direct', direct);
+  },
+  onContextRestored() {
+    this._lastDirect = null;
+    if (this.q) this.build(this.q, true);
   },
   resize(w, h, pr) {
     w = Math.max(1, w | 0); h = Math.max(1, h | 0); pr = pr || (this.renderer ? this.renderer.getPixelRatio() : 1) || 1;
     this.w = w; this.h = h; U.uPR.value = pr;
     Weapon.resize(w, h);
-    if (this.ok && this.composer) { this.composer._pixelRatio = pr; this.composer.setSize(w, h); }
+    if (this.ok && this.composer) {
+      const rw = Math.max(1, Math.round(w * pr)), rh = Math.max(1, Math.round(h * pr));
+      this.composer._pixelRatio = 1;
+      this.composer.setSize(rw, rh);
+    }
   },
   punch(v) { this.punchV = Math.max(this.punchV, v); },
   shock(wp) { _sv.copy(wp).project(this.camera); this.shockX = _sv.x * 0.5 + 0.5; this.shockY = _sv.y * 0.5 + 0.5; this.shockT = 0; },

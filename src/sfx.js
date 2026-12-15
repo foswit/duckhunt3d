@@ -7,6 +7,8 @@ const Sfx = (function () {
   var ctx = null, master = null, voiceBus = null, comp = null, noiseBuf = null;
   var failed = false, muted = false;
   var active = new Set();  // currently scheduled source nodes
+  var pending = [];        // sounds queued while AudioContext is resuming
+  var resuming = false;
 
   function mtof(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 
@@ -15,10 +17,27 @@ const Sfx = (function () {
     else { p.cancelScheduledValues(now); p.setValueAtTime(p.value, now); }
   }
 
+  function flushPending() {
+    resuming = false;
+    if (!ctx || ctx.state !== 'running' || muted || !pending.length) { pending.length = 0; return; }
+    var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var t0 = ctx.currentTime + 0.005;
+    for (var i = 0; i < pending.length; i++) {
+      var item = pending[i];
+      if (nowMs - item.at <= 250 && Object.prototype.hasOwnProperty.call(S, item.name)) {
+        try { S[item.name](t0); } catch (e) {}
+      }
+    }
+    pending.length = 0;
+  }
+
   function safeResume() {
     if (ctx && ctx.state === 'suspended' && ctx.resume) {
+      if (resuming) return;
+      resuming = true;
       var p = ctx.resume();
-      if (p && p.catch) p.catch(function () {});
+      if (p && p.then) p.then(flushPending, function () { resuming = false; pending.length = 0; });
+      else resuming = false;
     }
   }
 
@@ -292,7 +311,15 @@ const Sfx = (function () {
     try {
       if (muted || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(S, name)) return;
       if (!ready()) return;
-      if (ctx.state !== 'running') { safeResume(); return; }
+      if (ctx.state !== 'running') {
+        var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (!pending.some(function (x) { return x.name === name; })) {
+          if (pending.length >= 2) pending.shift();
+          pending.push({ name: name, at: nowMs });
+        }
+        safeResume();
+        return;
+      }
       S[name](ctx.currentTime + 0.005);
     } catch (e) {}
   }
@@ -315,6 +342,7 @@ const Sfx = (function () {
 
   function stopAll() {
     try {
+      pending.length = 0;
       if (!ctx || !master || !voiceBus) return;
       var now = ctx.currentTime;
       var oldBus = voiceBus;
